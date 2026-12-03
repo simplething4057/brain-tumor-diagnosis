@@ -3,7 +3,7 @@ import FileUploader from "./components/FileUploader";
 import NiiVueViewer from "./components/NiiVueViewer";
 import ResultPanel from "./components/ResultPanel";
 import HistoryPanel from "./components/HistoryPanel";
-import { predict, pollPredictStatus } from "./utils/api";
+import { predict, pollPredictStatus, fetchSubjectModalities } from "./utils/api";
 
 function Logo() {
   return (
@@ -81,6 +81,7 @@ export default function App() {
         prediction: finalData.prediction,
         confidence: finalData.confidence,
         probabilities: finalData.probabilities,
+        mode: finalData.mode,
       });
       setRecordId(finalData.record_id);
       if (finalData.file_exts) setFileExts(finalData.file_exts);
@@ -93,7 +94,7 @@ export default function App() {
     }
   }, []);
 
-  const handleHistorySelect = useCallback((rec) => {
+  const handleHistorySelect = useCallback(async (rec) => {
     setResult({
       prediction: rec.prediction,
       confidence: rec.confidence,
@@ -105,8 +106,15 @@ export default function App() {
     });
     setRecordId(rec.id);
     setSubjectId(rec.subject_id);
-    setAvailableModalities(["seg"]);
     setActiveTab("upload");
+
+    try {
+      const { modalities, file_exts } = await fetchSubjectModalities(rec.subject_id);
+      setAvailableModalities(modalities.length > 0 ? modalities : ["seg"]);
+      if (file_exts && Object.keys(file_exts).length > 0) setFileExts(file_exts);
+    } catch {
+      setAvailableModalities(["seg"]);
+    }
   }, []);
 
   return (

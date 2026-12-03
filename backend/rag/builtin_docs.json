@@ -1,0 +1,82 @@
+[
+  {
+    "id": "gli_def",
+    "text": "Glioma (GLI): Diffuse gliomas include IDH-mutant astrocytoma (Grade 2-4), IDH-mutant oligodendroglioma (Grade 2-3), and IDH-wildtype glioblastoma (Grade 4).\n\nWHO 2021 classification emphasizes molecular markers: IDH mutation, 1p/19q codeletion, TERT promoter mutation, EGFR amplification.\n\nKey MRI features: T2/FLAIR hyperintensity, ring enhancement in GBM, infiltrative margins. Peritumoral edema common in high-grade.",
+    "metadata": {"category": "tumor_type", "label": "GLI"}
+  },
+  {
+    "id": "gli_mri_detail",
+    "text": "Glioma MRI characteristics - High-grade glioma (GBM): heterogeneous T1WI signal with central necrosis, ring enhancement on T1C, extensive T2/FLAIR hyperintensity due to infiltrative edema. Butterfly pattern crossing corpus callosum is pathognomonic. ADC map shows restricted diffusion in cellular areas. Perfusion MRI (DSC) demonstrates elevated rCBV.\n\nLow-grade glioma: T2/FLAIR hyperintense, minimal or no enhancement, well-defined margins, no central necrosis. Cortical involvement and cortical expansion suggest lower grade.",
+    "metadata": {"category": "mri_features", "label": "GLI"}
+  },
+  {
+    "id": "gli_treatment",
+    "text": "Glioma treatment - GBM (IDH-wildtype Grade 4): Stupp protocol — maximal safe resection + concurrent temozolomide + radiotherapy (60 Gy/30 fractions), followed by adjuvant temozolomide. MGMT methylation predicts TMZ response.\n\nIDH-mutant astrocytoma (Grade 3-4): radiotherapy + PCV or temozolomide. IDH-mutant oligodendroglioma: PCV chemotherapy with radiotherapy.\n\nRecurrence management: bevacizumab, re-surgery, or re-irradiation considered.",
+    "metadata": {"category": "treatment", "label": "GLI"}
+  },
+  {
+    "id": "gli_report_template",
+    "text": "Glioma 방사선 판독 보고서 양식\n\n[MRI 소견]\n축내 종양으로 침윤성 경계를 보임. T2/FLAIR 고신호강도 병변. 조영 후 T1 패턴: 불균일 고리형 조영증강.\n\n[정량 소견]\n조영 증강 종양 부피: [X] cm³. T2-FLAIR 신호 이상 범위(부종/침윤): [X] cm³. 대뇌 정중선 편위 및 뇌회 압박 소견.\n\n[결론]\n고등급 신경교종(교모세포종 vs. Grade 3)에 합당한 영상 소견. 분자생물학적 검사 권고 (IDH, MGMT, 1p/19q).",
+    "metadata": {"category": "report_template", "label": "GLI"}
+  },
+  {
+    "id": "men_def",
+    "text": "Meningioma (MEN): Arise from meningothelial cells of the arachnoid layer. WHO Grade 1 (benign, 80%), Grade 2 (atypical, 15-20%), Grade 3 (anaplastic, rare).\n\nMRI: Extra-axial mass with dural tail sign, homogeneous enhancement, T1 iso/hypointense, T2 variable. Peritumoral edema may be present. Location: convexity, falx, sphenoid wing, posterior fossa. Calcification seen in 25%.",
+    "metadata": {"category": "tumor_type", "label": "MEN"}
+  },
+  {
+    "id": "men_mri_detail",
+    "text": "Meningioma MRI - Classic appearance: extra-axial dural-based mass, T1 isointense to grey matter, T2 iso-to-hyperintense, homogeneous intense enhancement. Dural tail sign in 60%. Adjacent hyperostosis in calvarian meningiomas. CSF cleft between tumor and brain.\n\nAtypical features: brain invasion, heterogeneous enhancement, ring enhancement. Venous sinus involvement critical for surgical planning (MRV recommended).",
+    "metadata": {"category": "mri_features", "label": "MEN"}
+  },
+  {
+    "id": "men_treatment",
+    "text": "Meningioma treatment - Grade 1: observation (small, asymptomatic) or surgical resection (Simpson Grade 1-2 for cure). Stereotactic radiosurgery (SRS/Gamma Knife) for lesions ≤3 cm or surgically inaccessible.\n\nGrade 2: surgery + adjuvant radiotherapy (54-60 Gy).\n\nGrade 3: surgery + radiotherapy + systemic therapy (bevacizumab, somatostatin analogues). Recurrence rates: Grade 1 ~20%, Grade 2 ~30-40% at 10 yr.",
+    "metadata": {"category": "treatment", "label": "MEN"}
+  },
+  {
+    "id": "men_report_template",
+    "text": "Meningioma 방사선 판독 보고서 양식\n\n[MRI 소견]\n경막 기반의 축외 종양. 광범위 경막 부착을 보이며 T1 동신호강도. 조영 후 균일한 강한 조영증강 패턴. 경막 꼬리 소견(dural tail sign): [유/무].\n\n[부가 소견]\n주변 뼈 과골화: [유/무]. 내부 석회화: [유/무]. 주변 혈관성 부종: [경미/중등도/심함]. 확산 제한 없음.\n\n[결론]\nWHO Grade 1 수막종에 합당한 영상 소견. 정맥동 침범 여부 평가를 위한 MRV 추가 권고.",
+    "metadata": {"category": "report_template", "label": "MEN"}
+  },
+  {
+    "id": "met_def",
+    "text": "Brain Metastasis (MET): Secondary tumors from systemic malignancies. Common primaries: lung (40-50%), breast (15-25%), melanoma (5-20%), colorectal, renal.\n\nMRI: Well-circumscribed lesions at gray-white junction, ring or solid enhancement, significant surrounding vasogenic edema disproportionate to tumor size. Multiple lesions in 70% of cases. T1 hypointense core with rim enhancement. Leptomeningeal spread possible.",
+    "metadata": {"category": "tumor_type", "label": "MET"}
+  },
+  {
+    "id": "met_mri_detail",
+    "text": "Brain metastasis MRI - Location: preferential at grey-white matter junction due to sudden vessel caliber change trapping embolic cells. T1 hypointense necrotic core, T2 hypointense core with surrounding extensive vasogenic edema (hallmark). Post-contrast: ring or nodular solid enhancement.\n\nSpecial patterns: Melanoma metastases may appear T1 hyperintense (melanin/hemorrhage). Hemorrhagic metastases: melanoma, choriocarcinoma, renal cell, thyroid. Cystic metastases: lung adenocarcinoma.\n\nEdema-to-tumor ratio typically >1 (distinguishes from primary tumors). Cerebellar > cerebral if below foramen magnum primary.",
+    "metadata": {"category": "mri_features", "label": "MET"}
+  },
+  {
+    "id": "met_treatment",
+    "text": "Brain metastasis treatment - Single/oligo (1-4 lesions): stereotactic radiosurgery (SRS) ± surgical resection.\n\nMultiple lesions (>4): whole-brain radiation therapy (WBRT) 30 Gy/10 fractions. Systemic therapy: targeted agents (EGFR/ALK inhibitors for lung, HER2 for breast, BRAF for melanoma). Dexamethasone for peritumoral edema.\n\nRecurrence: re-irradiation or laser interstitial thermal therapy (LITT). Overall prognosis poor (median survival 3-16 months). RPA/GPA scoring for prognosis.",
+    "metadata": {"category": "treatment", "label": "MET"}
+  },
+  {
+    "id": "met_report_template",
+    "text": "Brain metastasis 방사선 판독 보고서 양식\n\n[MRI 소견]\n피질-수질 경계부에 위치한 조영증강 병변 [N]개. 조영 패턴: 고리형/결절형 조영증강. 종양에 비해 불균형적으로 광범위한 혈관성 부종.\n\n[정량 소견]\n최대 병변: [크기] cm, 위치: [부위]. 전체 조영증강 종양 부피: [X] cm³. 연막 침범: [유/무].\n\n[결론]\n뇌 전이성 종양에 합당한 MRI 소견. 원발성 악성종양 병력 확인 및 전신 검사(PET-CT) 권고. 정위적 방사선수술(SRS) vs. 전뇌방사선치료(WBRT) 결정 필요.",
+    "metadata": {"category": "report_template", "label": "MET"}
+  },
+  {
+    "id": "mri_features",
+    "text": "MRI Radiological Terminology: T1WI — anatomical detail, blood products appear hyperintense. T2/FLAIR — edema and infiltration appear hyperintense. T1C (post-contrast T1) — BBB breakdown shown as enhancement. ADC map — restricted diffusion (low ADC) indicates high cellularity.\n\nKey segmentation regions: Enhancing Tumor (ET) — active tumor with BBB disruption. Necrotic Core (NCR) — central necrosis in aggressive tumors. Peritumoral Edema (ED/SNFH) — surrounding vasogenic edema. Tumor volume (cm³), lesion count, ET/edema/necrosis ratios are key quantitative metrics.",
+    "metadata": {"category": "radiology", "label": "general"}
+  },
+  {
+    "id": "differential_diagnosis",
+    "text": "Brain tumor differential diagnosis — GLI vs MET: Glioma — intra-axial, infiltrative margins, irregular enhancement; Metastasis — well-circumscribed, cortical-subcortical junction, disproportionate edema.\n\nGLI vs MEN: Glioma — intra-axial, grey matter invasion; Meningioma — extra-axial, dural tail, homogeneous enhancement, CSF cleft.\n\nMET vs Abscess: Metastasis — solid nodule or ring; Abscess — DWI restriction in cavity, smooth thin wall, clinical fever. Perfusion MRI and MR spectroscopy (NAA/Cho ratio) help differentiation. Cho/Cr ratio elevated in high-grade glioma; NAA absent in metastasis.",
+    "metadata": {"category": "differential", "label": "general"}
+  },
+  {
+    "id": "brats_segmentation",
+    "text": "BraTS Segmentation Labels: BraTS (Brain Tumor Segmentation) challenge defines — Label 1 = NCR (Necrotic core / Non-enhancing tumor core), Label 2 = ED (Peritumoral edematous/invaded tissue), Label 3 = ET (Enhancing tumor).\n\nComposite regions: WT (Whole Tumor) = labels 1+2+3; TC (Tumor Core) = labels 1+3; ET (Enhancing Tumor) = label 3. ET ratio = ET voxels / total tumor (high in GBM, low in low-grade). Edema ratio = ED / total tumor (high in metastasis). NCR/core ratio = NCR / total tumor (high in GBM necrosis).",
+    "metadata": {"category": "segmentation", "label": "general"}
+  },
+  {
+    "id": "korean_radiology_format",
+    "text": "한국 방사선과 판독 보고서 형식\n\n[촬영 정보]\n검사 종류, 조영제 사용 여부, 영상 프로토콜 기술.\n\n[임상 증상]\n주요 임상 증상, 신경학적 소견, 병력 요약.\n\n[MRI 소견]\n병변의 위치(엽, 반구, 심부/표면), 크기(최대 직경 cm), 형태, 신호강도 특성(T1/T2/FLAIR/DWI), 조영증강 패턴, 주변 부종, 뇌 압박 효과, 정중선 편위, 뇌실 압박 여부를 순서대로 기술.\n\n[결론]\n가능성 높은 진단, 감별 진단, 추가 검사 및 치료 방향 권고.",
+    "metadata": {"category": "report_format", "label": "general"}
+  }
+]

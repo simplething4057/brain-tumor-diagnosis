@@ -1,5 +1,5 @@
-from datetime import datetime
-from sqlalchemy import String, Float, DateTime, Text, JSON
+from datetime import datetime, timezone
+from sqlalchemy import String, Float, DateTime, Text, JSON, Integer, Index
 from sqlalchemy.orm import Mapped, mapped_column
 from db.database import Base
 
@@ -17,7 +17,7 @@ class PredictionRecord(Base):
     features: Mapped[dict] = mapped_column(JSON, nullable=True)
     report: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow
+        DateTime, default=lambda: datetime.now(timezone.utc), index=True
     )
 
     def to_dict(self) -> dict:
@@ -32,3 +32,16 @@ class PredictionRecord(Base):
             "report": self.report,
             "created_at": self.created_at.isoformat(),
         }
+
+
+class JobRecord(Base):
+    __tablename__ = "jobs"
+
+    job_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    subject_id: Mapped[str] = mapped_column(String(100), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="running")  # running | done | failed
+    mode: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    file_exts: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    prediction_record_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))

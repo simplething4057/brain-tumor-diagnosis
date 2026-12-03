@@ -19,7 +19,7 @@ class Base(DeclarativeBase):
 
 async def get_db():
     """FastAPI dependency — sync session을 async로 래핑"""
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     session = SessionLocal()
     try:
         yield session

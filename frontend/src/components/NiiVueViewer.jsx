@@ -12,6 +12,14 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
     availableModalities.includes("t1c") ? "t1c" : availableModalities[0]
   );
   const [showSeg, setShowSeg] = useState(true);
+
+  // subjectId가 바뀌면 activeModality를 새 모달리티 목록에 맞게 리셋
+  useEffect(() => {
+    const defaultMod = availableModalities.includes("t1c")
+      ? "t1c"
+      : availableModalities[0];
+    setActiveModality(defaultMod);
+  }, [subjectId]);
   const [sliceType, setSliceType] = useState(2);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -86,11 +94,29 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
         volumes.push({
           url: getFileUrl(sid, "seg"),
           name: `seg${segExt}`,
-          colormap: "warm",
+          colormap: "brats_seg",
           opacity: isSegOnly ? 1.0 : 0.8,
           visible: true,
         });
       }
+
+      // BraTS 레이블 discrete 컬러맵 등록
+      // label 0=배경(투명), 1=NCR #992200, 2=ED #cc6600, 3=ET #ffee00
+      // cal_min=0.5, cal_max=4.0 → label 1→14%, 2→43%, 3→71% of LUT
+      const lut = { R: [], G: [], B: [], A: [] };
+      for (let i = 0; i < 256; i++) {
+        const t = i / 255;
+        let r = 0, g = 0, b = 0, a = 0;
+        if (t >= 0.07 && t < 0.28) {
+          r = 153; g = 34; b = 0; a = 255;   // NCR #992200
+        } else if (t >= 0.28 && t < 0.57) {
+          r = 204; g = 102; b = 0; a = 255;  // ED #cc6600
+        } else if (t >= 0.57) {
+          r = 255; g = 238; b = 0; a = 255;  // ET #ffee00
+        }
+        lut.R.push(r); lut.G.push(g); lut.B.push(b); lut.A.push(a);
+      }
+      nv.addColormap("brats_seg", lut);
 
       await nv.loadVolumes(volumes);
 

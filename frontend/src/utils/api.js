@@ -89,3 +89,11 @@ export async function fetchHistoryItem(recordId) {
   const { data } = await api.get(`/history/${recordId}`);
   return data;
 }
+
+/**
+ * subject_id 디렉토리에서 실제 존재하는 모달리티·확장자 반환
+ */
+export async function fetchSubjectModalities(subjectId) {
+  const { data } = await api.get(`/subjects/${subjectId}/modalities`);
+  return data; // { modalities: [...], file_exts: {...} }
+}

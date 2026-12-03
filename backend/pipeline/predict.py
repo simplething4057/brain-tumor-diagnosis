@@ -127,11 +127,10 @@ def run_prediction_no_seg(subject_id: str, mri_paths: dict) -> dict:
     """
     MRI 파일(t1c/t1n/t2f/t2w)만으로 예측.
 
-    파이프라인:
-        1. brats 패키지로 GLI / MEN / MET 세그멘테이션
-           (내부적으로 BraTS Docker 알고리즘 자동 실행 — CPU 모드)
-        2. 3개 seg.nii.gz → build_feature_vector() → 21차원 피처
-        3. RF 모델로 GLI/MEN/MET 분류
+    파이프라인 (우선순위 순):
+        1. [SegResNet]  학습된 best_ucsf_segresnet.pth → 단일 seg → RF
+        2. [BraTS Docker] 가중치 없거나 오류 시 fallback
+           GLI/MEN/MET Docker 세그멘테이션 → 3개 seg → RF
 
     Args:
         subject_id: UUID 문자열
@@ -139,13 +138,11 @@ def run_prediction_no_seg(subject_id: str, mri_paths: dict) -> dict:
                     없는 모달리티는 있는 것으로 자동 대체.
     """
     from src.classifier.feature_extractor import build_feature_vector  # noqa: E402
-    from src.inference.brats_infer import InferenceInput, run_all_types  # noqa: E402
 
     clf = load_classifier()
     out_dir = settings.upload_path / subject_id
 
     # ── 모달리티 대체 처리 ────────────────────────────────────────────────────
-    # brats는 4채널 모두 요구 → 없는 채널은 인접 채널로 대체
     t1c = mri_paths.get("t1c")
     t1n = mri_paths.get("t1n")
     t2f = mri_paths.get("t2f")
@@ -156,15 +153,37 @@ def run_prediction_no_seg(subject_id: str, mri_paths: dict) -> dict:
     if t2f is None and t2w is None:
         raise ValueError("t2f 또는 t2w 중 최소 하나가 필요합니다.")
 
-    t1c = t1c or t1n   # t1c 없으면 t1n으로 대체
+    t1c = t1c or t1n
     t1n = t1n or t1c
-    t2f = t2f or t2w   # t2f 없으면 t2w로 대체
+    t2f = t2f or t2w
     t2w = t2w or t2f
 
-    inputs = InferenceInput(t1c=t1c, t1n=t1n, t2f=t2f, t2w=t2w)
+    resolved_paths = {"t1n": t1n, "t1c": t1c, "t2f": t2f, "t2w": t2w}
 
-    # ── 세그멘테이션 config (CPU 모드) ────────────────────────────────────────
-    # cuda_devices="" → CPU 사용 (GPU 사용 시 "0"으로 변경)
+    # ── 1단계: SegResNet 추론 시도 ────────────────────────────────────────────
+    try:
+        from pipeline.segresnet_infer import run_segresnet_inference  # noqa: E402
+
+        logger.info(f"[{subject_id}] SegResNet 추론 시작")
+        seg_path = run_segresnet_inference(
+            mri_paths=resolved_paths,
+            subject_id=subject_id,
+            output_dir=out_dir / "segresnet",
+        )
+        # 단일 seg → run_prediction 과 동일한 경로로 처리
+        result = run_prediction(subject_id, seg_path)
+        result["mode"] = "segresnet"
+        return result
+
+    except FileNotFoundError as e:
+        logger.warning(f"[{subject_id}] SegResNet 가중치 없음 — BraTS Docker fallback: {e}")
+    except Exception as e:
+        logger.warning(f"[{subject_id}] SegResNet 실패 — BraTS Docker fallback: {e}")
+
+    # ── 2단계: BraTS Docker fallback ─────────────────────────────────────────
+    from src.inference.brats_infer import InferenceInput, run_all_types  # noqa: E402
+
+    inputs = InferenceInput(t1c=t1c, t1n=t1n, t2f=t2f, t2w=t2w)
     infer_config = {
         "inference": {
             "cuda_devices": "",
@@ -174,11 +193,7 @@ def run_prediction_no_seg(subject_id: str, mri_paths: dict) -> dict:
         }
     }
 
-    # ── BraTS 세그멘테이션 실행 ───────────────────────────────────────────────
-    # 출력: out_dir/GLI/{subject_id}.nii.gz
-    #       out_dir/MEN/{subject_id}.nii.gz
-    #       out_dir/MET/{subject_id}.nii.gz
-    logger.info(f"[{subject_id}] brats 세그멘테이션 시작 (CPU 모드) — {list(mri_paths.keys())}")
+    logger.info(f"[{subject_id}] BraTS Docker 세그멘테이션 시작 — {list(mri_paths.keys())}")
     seg_paths = run_all_types(
         subject_id=subject_id,
         inputs=inputs,
@@ -190,7 +205,6 @@ def run_prediction_no_seg(subject_id: str, mri_paths: dict) -> dict:
     if failed:
         raise RuntimeError(f"세그멘테이션 실패: {failed}")
 
-    # ── 피처 추출 → RF 분류 (기존 코드 재사용) ──────────────────────────────
     feats = build_feature_vector(seg_paths)
     X = pd.DataFrame([feats])[FEAT_COLS]
 
@@ -201,7 +215,7 @@ def run_prediction_no_seg(subject_id: str, mri_paths: dict) -> dict:
     prediction = label_map[y_pred_enc]
     confidence = float(proba[y_pred_enc])
 
-    logger.info(f"[{subject_id}] no-seg → {prediction} (conf={confidence:.3f})")
+    logger.info(f"[{subject_id}] BraTS Docker → {prediction} (conf={confidence:.3f})")
     return {
         "subject_id": subject_id,
         "prediction": prediction,
@@ -210,5 +224,5 @@ def run_prediction_no_seg(subject_id: str, mri_paths: dict) -> dict:
         "men_prob": float(proba[1]),
         "met_prob": float(proba[2]),
         "features": feats,
-        "mode": "no_seg",
+        "mode": "brats_docker",
     }

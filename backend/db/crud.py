@@ -1,6 +1,7 @@
 import asyncio
+import functools
 from sqlalchemy import select, desc
-from db.models import PredictionRecord
+from db.models import PredictionRecord, JobRecord
 from db.database import SessionLocal
 
 
@@ -50,27 +51,72 @@ def _update_report_sync(record_id: int, report: str) -> PredictionRecord | None:
 # ── async 인터페이스 (FastAPI 라우터에서 await 가능) ─────────────────────────
 
 async def create_prediction(db, data: dict) -> PredictionRecord:
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, _create_prediction_sync, data)
 
 
 async def get_history(db, skip: int = 0, limit: int = 50) -> list[PredictionRecord]:
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, _get_history_sync, skip, limit)
 
 
 async def get_prediction_by_id(db, record_id: int) -> PredictionRecord | None:
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, _get_by_id_sync, record_id)
 
 
 async def get_prediction_by_subject_id(subject_id: str) -> PredictionRecord | None:
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, _get_by_subject_id_sync, subject_id)
 
 
 async def update_report(db, record_id: int, report: str) -> PredictionRecord | None:
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
         None, _update_report_sync, record_id, report
     )
+
+
+# ── JobRecord CRUD ────────────────────────────────────────────────────────────
+
+def _create_job_sync(job_id: str, subject_id: str, mode: str, file_exts: dict) -> JobRecord:
+    with SessionLocal() as s:
+        job = JobRecord(
+            job_id=job_id,
+            subject_id=subject_id,
+            status="running",
+            mode=mode,
+            file_exts=file_exts,
+        )
+        s.add(job)
+        s.commit()
+        return job
+
+
+def _update_job_sync(job_id: str, **kwargs) -> None:
+    with SessionLocal() as s:
+        job = s.get(JobRecord, job_id)
+        if job:
+            for k, v in kwargs.items():
+                setattr(job, k, v)
+            s.commit()
+
+
+def _get_job_sync(job_id: str) -> JobRecord | None:
+    with SessionLocal() as s:
+        return s.get(JobRecord, job_id)
+
+
+async def create_job(job_id: str, subject_id: str, mode: str, file_exts: dict) -> None:
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(None, _create_job_sync, job_id, subject_id, mode, file_exts)
+
+
+async def update_job(job_id: str, **kwargs) -> None:
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(None, functools.partial(_update_job_sync, job_id, **kwargs))
+
+
+async def get_job(job_id: str) -> JobRecord | None:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, _get_job_sync, job_id)

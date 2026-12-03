@@ -13,11 +13,16 @@ class Settings(BaseSettings):
     upload_dir: str = "/app/uploads"
     chroma_dir: str = "/app/chroma_db"
 
+    # CORS — 배포 시 프론트 도메인으로 변경 (콤마 구분 복수 허용)
+    # 예: CORS_ORIGINS=https://myapp.com,https://www.myapp.com
+    cors_origins: str = "*"
+
     # LLM
-    llm_backend: str = "ollama"  # "ollama" | "groq"
+    llm_backend: str = "ollama"  # "ollama" | "groq" | "claude"
     ollama_base_url: str = "http://host.docker.internal:11434"
     ollama_model: str = "llama3:8b"
     groq_api_key: str = ""
+    claude_api_key: str = ""
 
     class Config:
         env_file = ".env"
@@ -30,6 +35,10 @@ class Settings(BaseSettings):
     @property
     def model_path(self) -> Path:
         return self.ml_path / "models" / "weights" / "meta_classifier.pkl"
+
+    @property
+    def segresnet_model_path(self) -> Path:
+        return self.ml_path / "models" / "weights" / "best_ucsf_segresnet.pth"
 
     @property
     def seg_output_path(self) -> Path:

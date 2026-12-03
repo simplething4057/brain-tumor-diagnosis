@@ -9,6 +9,13 @@ from loguru import logger
 from core.config import settings
 from rag.vector_store import vector_store
 
+AI_DISCLAIMER = (
+    "\n\n---\n"
+    "⚠️ **[AI 생성 보고서 — 임상 사용 금지]** "
+    "이 보고서는 연구 목적으로 AI(인공지능)가 자동 생성한 참고 자료입니다. "
+    "임상 진단 및 치료 결정은 반드시 신경방사선과 전문의의 판단에 따라야 합니다."
+)
+
 REPORT_PROMPT_TEMPLATE = """당신은 대한민국 상급종합병원의 신경방사선과 전문의입니다.
 아래 AI 분석 결과와 참고 문헌을 바탕으로 실제 임상에서 사용하는 형식의 한국어 방사선 판독 보고서를 작성하십시오.
 
@@ -41,10 +48,10 @@ REPORT_PROMPT_TEMPLATE = """당신은 대한민국 상급종합병원의 신경�
 {prediction} 종양에서 흔히 나타나는 두통, 신경학적 결손, 인지기능 저하 등의 증상이 의심되며, 병변의 위치 및 크기에 따른 국소 신경학적 증상을 동반할 수 있다.
 
 **[MRI 소견]**
-(여기에 종양 크기·형태, 조영증강 패턴, 주변 부종, 괴사 여부를 위 수치 근거로 3~5문장 상세 서술)
+위 정량적 영상 특징과 임상적 해석 단서를 바탕으로, 종양의 크기·형태, 조영증강 패턴, 주변 부종 범위, 괴사 여부를 구체적 수치와 함께 3~5문장으로 서술하시오.
 
 **[결론]**
-(여기에 최종 진단, 감별 진단, 추가 검사 및 치료 권고 사항을 2~3문장 서술)
+위 소견을 종합하여 최종 진단, 감별 진단 가능성, 필요한 추가 검사 및 치료 권고 사항을 2~3문장으로 서술하시오.
 """
 
 
@@ -186,6 +193,22 @@ async def _call_groq(prompt: str) -> str:
     return msg.content.strip()
 
 
+async def _call_claude(prompt: str) -> str:
+    import anthropic
+
+    client = anthropic.AsyncAnthropic(api_key=settings.claude_api_key)
+    msg = await client.messages.create(
+        model="claude-haiku-4-5",
+        max_tokens=1200,
+        messages=[{"role": "user", "content": prompt}],
+        system=(
+            "당신은 대한민국 상급종합병원의 신경방사선과 전문의입니다. "
+            "한국어로만 보고서를 작성하십시오."
+        ),
+    )
+    return msg.content[0].text.strip()
+
+
 async def generate_report(
     prediction: str,
     confidence: float,
@@ -195,8 +218,26 @@ async def generate_report(
     features: dict | None,
 ) -> str:
     """방사선 소견 보고서 생성 (RAG + LLM)"""
-    query = f"{prediction} brain tumor MRI findings radiology report Korean"
-    context_docs = vector_store.query(query, n_results=2, label_filter=prediction)
+    # 정량 피처를 쿼리에 포함해 더 관련성 높은 RAG 문서 검색
+    if features:
+        prefix = prediction.lower()
+        vol_mm3 = features.get(f"{prefix}_total_volume_mm3", 0) or 0
+        et_ratio = features.get(f"{prefix}_et_ratio", 0) or 0
+        ed_ratio = features.get(f"{prefix}_edema_ratio", 0) or 0
+        lesions  = int(features.get(f"{prefix}_lesion_count", 1) or 1)
+        vol_desc = "large" if vol_mm3 > 30000 else ("medium" if vol_mm3 > 10000 else "small")
+        et_desc  = "high enhancement" if float(et_ratio) > 0.3 else ("moderate enhancement" if float(et_ratio) > 0.1 else "low enhancement")
+        ed_desc  = "extensive edema" if float(ed_ratio) > 0.5 else ("moderate edema" if float(ed_ratio) > 0.2 else "mild edema")
+        query_parts = [prediction, "brain tumor", vol_desc, et_desc, ed_desc,
+                       "MRI findings radiology report Korean treatment"]
+        if confidence < 0.6:
+            query_parts.insert(-1, "differential diagnosis uncertain")
+        if lesions > 1:
+            query_parts.insert(-1, f"multiple lesions {lesions}")
+        query = " ".join(query_parts)
+    else:
+        query = f"{prediction} brain tumor MRI findings radiology report Korean"
+    context_docs = vector_store.query(query, n_results=3, label_filter=prediction)
     context = "\n\n---\n\n".join(context_docs) if context_docs else "참고 문헌 없음."
 
     feats = features or {}
@@ -215,13 +256,16 @@ async def generate_report(
     )
 
     try:
-        if settings.llm_backend == "groq" and settings.groq_api_key:
+        if settings.llm_backend == "claude" and settings.claude_api_key:
+            logger.info("Claude API 사용 (Haiku)")
+            report = await _call_claude(prompt)
+        elif settings.llm_backend == "groq" and settings.groq_api_key:
             logger.info("Groq API 사용")
             report = await _call_groq(prompt)
         else:
             logger.info(f"Ollama 사용 (모델: {settings.ollama_model})")
             report = await _call_ollama(prompt)
-        return report
+        return report + AI_DISCLAIMER
     except Exception as e:
         logger.error(f"LLM 호출 실패: {e}")
         return (
@@ -234,4 +278,5 @@ async def generate_report(
             f"**[결론]**\n"
             f"자동 보고서 생성 실패. LLM 서비스를 확인하세요.\n"
             f"오류: {str(e)}"
+            f"{AI_DISCLAIMER}"
         )

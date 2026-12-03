@@ -1,11 +1,12 @@
 """
 FastAPI 라우터:
-POST /api/predict             — 파일 업로드 → 백그라운드 예측 시작, job_id 즉시 반환
-GET  /api/predict/status/{id} — 예측 진행 상태 폴링
-GET  /api/files/{id}/{mod}    — .nii / .nii.gz 서빙 (NiiVue용)
-POST /api/report/{id}         — RAG 보고서 생성
-GET  /api/history             — 예측 이력 조회
-GET  /api/history/{id}        — 단건 조회
+POST /api/predict                       — 파일 업로드 → 백그라운드 예측 시작, job_id 즉시 반환
+GET  /api/predict/status/{id}           — 예측 진행 상태 폴링
+GET  /api/files/{id}/{mod}              — .nii / .nii.gz 서빙 (NiiVue용)
+POST /api/report/{id}                   — RAG 보고서 생성
+GET  /api/subjects/{id}/modalities      — 실제 존재하는 모달리티 목록 반환
+GET  /api/history                       — 예측 이력 조회
+GET  /api/history/{id}                  — 단건 조회
 """
 import asyncio
 import uuid
@@ -25,10 +26,14 @@ from rag.report_generator import generate_report
 router = APIRouter(prefix="/api")
 
 ALLOWED_MODALITIES = {"t1n", "t1c", "t2f", "t2w", "seg"}
+MAX_UPLOAD_BYTES = 500 * 1024 * 1024  # 500 MB
 
 # ─── 인메모리 Job 저장소 ─────────────────────────────────────────────────────
 # { job_id: { status, result, error, subject_id, file_exts } }
 _jobs: dict[str, dict] = {}
+
+# ML 추론을 한 번에 하나씩만 실행 — CPU 집약적 작업의 동시 실행 방지
+_inference_sem = asyncio.Semaphore(1)
 
 
 def _get_nii_ext(filename: str) -> str:
@@ -47,33 +52,37 @@ def _find_nii_file(directory: Path, name: str) -> Path | None:
 
 async def _run_job(job_id: str, subject_id: str, seg_path, mri_paths: dict):
     """백그라운드 예측 태스크 — 완료 즉시 DB 저장 (서버 재시작 대비)"""
-    try:
-        if seg_path is not None:
-            result = await asyncio.to_thread(run_prediction, subject_id, seg_path)
-        else:
-            result = await asyncio.to_thread(run_prediction_no_seg, subject_id, mri_paths)
+    async with _inference_sem:  # 동시 ML 추론 1개로 제한
+        try:
+            if seg_path is not None:
+                result = await asyncio.to_thread(run_prediction, subject_id, seg_path)
+            else:
+                result = await asyncio.to_thread(run_prediction_no_seg, subject_id, mri_paths)
 
-        # DB에 즉시 저장 (메모리 손실 대비)
-        record = await asyncio.to_thread(
-            crud._create_prediction_sync,
-            {
-                "subject_id": subject_id,
-                "prediction": result["prediction"],
-                "confidence": result["confidence"],
-                "gli_prob": result["gli_prob"],
-                "men_prob": result["men_prob"],
-                "met_prob": result["met_prob"],
-                "features": result["features"],
-            },
-        )
-        _jobs[job_id]["status"] = "done"
-        _jobs[job_id]["result"] = result
-        _jobs[job_id]["record_id"] = record.id
-    except Exception as e:
-        from loguru import logger
-        logger.error(f"[{subject_id}] 백그라운드 예측 실패: {e}")
-        _jobs[job_id]["status"] = "failed"
-        _jobs[job_id]["error"] = str(e)
+            # predictions 테이블 저장
+            record = await asyncio.to_thread(
+                crud._create_prediction_sync,
+                {
+                    "subject_id": subject_id,
+                    "prediction": result["prediction"],
+                    "confidence": result["confidence"],
+                    "gli_prob": result["gli_prob"],
+                    "men_prob": result["men_prob"],
+                    "met_prob": result["met_prob"],
+                    "features": result["features"],
+                },
+            )
+            _jobs[job_id]["status"] = "done"
+            _jobs[job_id]["result"] = result
+            _jobs[job_id]["record_id"] = record.id
+            # jobs 테이블 업데이트
+            await crud.update_job(job_id, status="done", prediction_record_id=record.id)
+        except Exception as e:
+            from loguru import logger
+            logger.error(f"[{subject_id}] 백그라운드 예측 실패: {e}")
+            _jobs[job_id]["status"] = "failed"
+            _jobs[job_id]["error"] = str(e)
+            await crud.update_job(job_id, status="failed", error=str(e))
 
 
 # ─── 예측 시작 ────────────────────────────────────────────────────────────────
@@ -96,6 +105,14 @@ async def predict(
             status_code=400,
             detail="seg 또는 MRI 파일(t1c/t1n/t2f/t2w) 중 최소 1개가 필요합니다.",
         )
+
+    # 파일 크기 제한 검사
+    for name, upload in [("seg", seg), *mri_uploads.items()]:
+        if upload is not None and upload.size is not None and upload.size > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"{name}: 파일 크기({upload.size // (1024 * 1024)}MB)가 500MB 제한을 초과합니다.",
+            )
 
     subject_id = str(uuid.uuid4())
     subj_dir = settings.upload_path / subject_id
@@ -123,14 +140,16 @@ async def predict(
 
     # ── 백그라운드 예측 시작 ─────────────────────────────────────────────────
     job_id = subject_id
+    mode_str = "seg" if seg_path else "no_seg"
     _jobs[job_id] = {
         "status": "running",
         "result": None,
         "error": None,
         "subject_id": subject_id,
         "file_exts": file_exts,
-        "mode": "seg" if seg_path else "no_seg",
+        "mode": mode_str,
     }
+    await crud.create_job(job_id, subject_id, mode_str, file_exts)
     asyncio.create_task(_run_job(job_id, subject_id, seg_path, mri_paths))
 
     return {
@@ -148,8 +167,33 @@ async def predict(
 async def predict_status(job_id: str, db: AsyncSession = Depends(get_db)):
     job = _jobs.get(job_id)
 
-    # ── 메모리에 없으면 DB에서 복구 (서버 재시작 후 폴링 재개용) ──────────────
+    # ── 메모리에 없으면 jobs 테이블에서 복구 (서버 재시작 후 폴링 재개용) ──────
     if not job:
+        db_job = await crud.get_job(job_id)
+        if db_job:
+            if db_job.status == "running":
+                return {"status": "running", "subject_id": db_job.subject_id}
+            if db_job.status == "failed":
+                raise HTTPException(status_code=500, detail=f"예측 실패: {db_job.error}")
+            # done: predictions 테이블에서 결과 조회
+            record_id = db_job.prediction_record_id
+            record = await crud.get_prediction_by_subject_id(db_job.subject_id)
+            if record:
+                return {
+                    "status": "done",
+                    "record_id": record_id or record.id,
+                    "subject_id": record.subject_id,
+                    "prediction": record.prediction,
+                    "confidence": record.confidence,
+                    "probabilities": {
+                        "GLI": record.gli_prob,
+                        "MEN": record.men_prob,
+                        "MET": record.met_prob,
+                    },
+                    "mode": db_job.mode or "unknown",
+                    "file_exts": db_job.file_exts or {},
+                }
+        # jobs 테이블에도 없으면 predictions에서 최종 fallback
         record = await crud.get_prediction_by_subject_id(job_id)
         if record:
             return {
@@ -166,7 +210,6 @@ async def predict_status(job_id: str, db: AsyncSession = Depends(get_db)):
                 "mode": "unknown",
                 "file_exts": {},
             }
-        # 아직 진행 중이거나 존재하지 않는 job
         return {"status": "running", "subject_id": job_id}
 
     if job["status"] == "running":
@@ -250,6 +293,24 @@ async def create_report(record_id: int, db: AsyncSession = Depends(get_db)):
 
     updated = await crud.update_report(db, record_id, report)
     return {"record_id": record_id, "report": updated.report}
+
+
+# ─── 파일 존재 확인 ──────────────────────────────────────────────────────────
+
+@router.get("/subjects/{subject_id}/modalities")
+async def get_subject_modalities(subject_id: str):
+    """subject_id 디렉토리에서 실제 존재하는 모달리티·확장자 반환 (히스토리 복원용)"""
+    base_dir = settings.upload_path / subject_id
+    if not base_dir.exists():
+        return {"modalities": [], "file_exts": {}}
+    modalities = []
+    file_exts: dict[str, str] = {}
+    for mod in ALLOWED_MODALITIES:
+        p = _find_nii_file(base_dir, mod)
+        if p is not None:
+            modalities.append(mod)
+            file_exts[mod] = ".nii.gz" if p.name.endswith(".nii.gz") else ".nii"
+    return {"modalities": modalities, "file_exts": file_exts}
 
 
 # ─── 이력 조회 ───────────────────────────────────────────────────────────────

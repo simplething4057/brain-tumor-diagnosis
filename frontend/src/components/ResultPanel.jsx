@@ -113,6 +113,12 @@ function ProbBar({ label, prob, isMax }) {
   );
 }
 
+const MODE_BADGE = {
+  segresnet:   { label: "SegResNet",    cls: "bg-indigo-900 text-indigo-300 border-indigo-700" },
+  brats_docker:{ label: "BraTS Docker", cls: "bg-purple-900 text-purple-300 border-purple-700" },
+  seg:         { label: "Seg 직접 업로드", cls: "bg-gray-700 text-gray-300 border-gray-600" },
+};
+
 export default function ResultPanel({ result, recordId, captureViewerImage }) {
   const [report, setReport] = useState(null);
   const [loadingReport, setLoadingReport] = useState(false);
@@ -120,7 +126,7 @@ export default function ResultPanel({ result, recordId, captureViewerImage }) {
 
   if (!result) return null;
 
-  const { prediction, confidence, probabilities } = result;
+  const { prediction, confidence, probabilities, mode } = result;
 
   if (prediction === "PENDING") {
     return (
@@ -131,14 +137,14 @@ export default function ResultPanel({ result, recordId, captureViewerImage }) {
           <p className="text-sm text-gray-400 mt-1">MRI 파일이 서버에 저장되었습니다.</p>
         </div>
         <div className="rounded-lg p-4 bg-gray-800 border border-gray-700 text-xs text-gray-400 space-y-2">
-          <p className="font-semibold text-gray-300">다음 단계 (구현 예정)</p>
+          <p className="font-semibold text-gray-300">처리 중인 단계</p>
           <ol className="list-decimal list-inside space-y-1">
-            <li>GLI / MEN / MET Docker segmenter 실행</li>
-            <li>seg_GLI.nii · seg_MEN.nii · seg_MET.nii 생성</li>
-            <li>3개 seg → 피처 추출 → RF 분류</li>
+            <li>MRI 전처리 (Orientation · Spacing 정규화)</li>
+            <li>SegResNet 추론 → BraTS 세그멘테이션 생성</li>
+            <li>피처 추출 → RandomForest 종양 유형 분류</li>
           </ol>
-          <p className="text-yellow-600 mt-2">
-            ⚠ 현재 테스트 단계 — Docker segmenter 연동 후 분류 결과가 표시됩니다.
+          <p className="text-indigo-400 mt-2">
+            SegResNet 추론 중 — 완료 후 결과가 자동으로 표시됩니다.
           </p>
         </div>
       </div>
@@ -254,7 +260,14 @@ export default function ResultPanel({ result, recordId, captureViewerImage }) {
       <div className={`rounded-lg p-4 border border-opacity-30 bg-opacity-10 ${info.bg} border-current`}>
         <div className="flex items-start justify-between">
           <div>
-            <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">예측 결과</p>
+            <div className="flex items-center gap-2 mb-1">
+              <p className="text-xs text-gray-400 uppercase tracking-wider">예측 결과</p>
+              {mode && MODE_BADGE[mode] && (
+                <span className={`text-[10px] px-1.5 py-0.5 rounded border font-mono ${MODE_BADGE[mode].cls}`}>
+                  {MODE_BADGE[mode].label}
+                </span>
+              )}
+            </div>
             <h3 className={`text-2xl font-bold ${info.color}`}>{prediction}</h3>
             <p className="text-sm text-gray-300">{info.name} — {info.name_ko}</p>
           </div>
