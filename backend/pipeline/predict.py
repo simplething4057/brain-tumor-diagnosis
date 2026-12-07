@@ -123,6 +123,96 @@ def run_prediction(
     return result
 
 
+def run_prediction_hybrid(
+    subject_id: str,
+    seg_nii_path: Path,
+    mri_paths: dict,
+) -> dict:
+    """
+    seg + MRI 채널이 함께 업로드된 경우의 최고 정확도 모드.
+      - GLI: 업로드된 seg 직접 사용 (BraTS 표준 레이블 가정: 1=NCR, 2=ED, 3=ET)
+      - MEN, MET: BraTS Docker로 각 타입 전용 세그멘테이션 수행
+
+    BraTS Docker 실패 시 run_prediction(순수 seg) 으로 자동 fallback.
+    """
+    from src.classifier.feature_extractor import build_feature_vector  # noqa: E402
+
+    clf = load_classifier()
+    out_dir = settings.upload_path / subject_id
+
+    seg_nii_path = Path(seg_nii_path)
+    seg_ext = ".nii.gz" if seg_nii_path.name.endswith(".nii.gz") else ".nii"
+
+    # GLI seg: 업로드된 파일 직접 사용
+    gli_dir = settings.seg_output_path / "GLI"
+    gli_dir.mkdir(parents=True, exist_ok=True)
+    gli_seg = gli_dir / f"{subject_id}{seg_ext}"
+    shutil.copy2(seg_nii_path, gli_seg)
+
+    # MRI 모달리티 보완 (누락 채널 → 존재하는 채널로 대체)
+    t1c = mri_paths.get("t1c") or mri_paths.get("t1n")
+    t1n = mri_paths.get("t1n") or mri_paths.get("t1c")
+    t2f = mri_paths.get("t2f") or mri_paths.get("t2w")
+    t2w = mri_paths.get("t2w") or mri_paths.get("t2f")
+
+    if not (t1c and t2f):
+        logger.warning(f"[{subject_id}] MRI 채널 부족 — seg 단독 모드로 fallback")
+        return run_prediction(subject_id, seg_nii_path)
+
+    try:
+        from src.inference.brats_infer import InferenceInput, run_selected_types  # noqa: E402
+
+        inputs = InferenceInput(t1c=t1c, t1n=t1n, t2f=t2f, t2w=t2w)
+        infer_config = {
+            "inference": {
+                "cuda_devices": "",
+                "MEN": {"algorithm": "BraTS23_1"},
+                "MET": {"algorithm": "BraTS23_1"},
+            }
+        }
+
+        logger.info(f"[{subject_id}] hybrid: BraTS Docker MEN/MET 세그멘테이션 시작")
+        men_met_segs = run_selected_types(
+            subject_id=subject_id,
+            inputs=inputs,
+            config=infer_config,
+            output_base=out_dir,
+            types=["MEN", "MET"],
+        )
+
+        seg_paths = {
+            "GLI": gli_seg,
+            "MEN": men_met_segs.get("MEN"),
+            "MET": men_met_segs.get("MET"),
+        }
+
+        feats = build_feature_vector(seg_paths)
+        X = pd.DataFrame([feats])[FEAT_COLS]
+
+        y_pred_enc = clf.model.predict(X.values)[0]
+        proba = clf.model.predict_proba(X.values)[0]
+
+        label_map = {0: "GLI", 1: "MEN", 2: "MET"}
+        prediction = label_map[y_pred_enc]
+        confidence = float(proba[y_pred_enc])
+
+        logger.info(f"[{subject_id}] hybrid → {prediction} (conf={confidence:.3f})")
+        return {
+            "subject_id": subject_id,
+            "prediction": prediction,
+            "confidence": confidence,
+            "gli_prob": float(proba[0]),
+            "men_prob": float(proba[1]),
+            "met_prob": float(proba[2]),
+            "features": feats,
+            "mode": "hybrid",
+        }
+
+    except Exception as e:
+        logger.warning(f"[{subject_id}] BraTS Docker 실패 — seg 단독 모드로 fallback: {e}")
+        return run_prediction(subject_id, seg_nii_path)
+
+
 def run_prediction_no_seg(subject_id: str, mri_paths: dict) -> dict:
     """
     MRI 파일(t1c/t1n/t2f/t2w)만으로 예측.

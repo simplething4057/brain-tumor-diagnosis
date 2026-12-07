@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.config import settings
 from db.database import get_db
 from db import crud
-from pipeline.predict import run_prediction, run_prediction_no_seg
+from pipeline.predict import run_prediction, run_prediction_hybrid, run_prediction_no_seg
 from rag.report_generator import generate_report
 
 router = APIRouter(prefix="/api")
@@ -54,7 +54,10 @@ async def _run_job(job_id: str, subject_id: str, seg_path, mri_paths: dict):
     """백그라운드 예측 태스크 — 완료 즉시 DB 저장 (서버 재시작 대비)"""
     async with _inference_sem:  # 동시 ML 추론 1개로 제한
         try:
-            if seg_path is not None:
+            if seg_path is not None and mri_paths:
+                # hybrid: seg + MRI 모두 제공 → GLI는 업로드 seg, MEN/MET는 BraTS Docker
+                result = await asyncio.to_thread(run_prediction_hybrid, subject_id, seg_path, mri_paths)
+            elif seg_path is not None:
                 result = await asyncio.to_thread(run_prediction, subject_id, seg_path)
             else:
                 result = await asyncio.to_thread(run_prediction_no_seg, subject_id, mri_paths)
@@ -140,7 +143,12 @@ async def predict(
 
     # ── 백그라운드 예측 시작 ─────────────────────────────────────────────────
     job_id = subject_id
-    mode_str = "seg" if seg_path else "no_seg"
+    if seg_path and mri_paths:
+        mode_str = "hybrid"
+    elif seg_path:
+        mode_str = "seg"
+    else:
+        mode_str = "no_seg"
     _jobs[job_id] = {
         "status": "running",
         "result": None,

@@ -105,11 +105,36 @@ def run_all_types(
     Returns:
         {"GLI": Path, "MEN": Path, "MET": Path}
     """
+    return run_selected_types(
+        subject_id=subject_id,
+        inputs=inputs,
+        config=config,
+        output_base=output_base,
+        types=["GLI", "MEN", "MET"],
+    )
+
+
+def run_selected_types(
+    subject_id: str,
+    inputs: InferenceInput,
+    config: dict,
+    output_base: Path,
+    types: list[str],
+) -> dict[str, Path]:
+    """
+    지정된 타입만 선택하여 추론. hybrid 모드에서 MEN/MET만 실행할 때 사용.
+
+    Args:
+        types: 실행할 타입 목록 (예: ["MEN", "MET"])
+
+    Returns:
+        {tumor_type: Path | None}
+    """
     results = {}
     infer_cfg = config["inference"]
     cuda = infer_cfg.get("cuda_devices", "0")
 
-    for tumor_type in ["GLI", "MEN", "MET"]:
+    for tumor_type in types:
         algorithm_name = infer_cfg[tumor_type]["algorithm"]
         out_file = output_base / tumor_type / f"{subject_id}.nii.gz"
 
