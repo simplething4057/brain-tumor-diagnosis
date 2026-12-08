@@ -2,8 +2,26 @@ import { useEffect, useRef, useState, forwardRef, useImperativeHandle } from "re
 import { Niivue } from "@niivue/niivue";
 import { getFileUrl } from "../utils/api";
 
+const SEG_LABELS = {
+  GLI: [
+    { label: "NCR (괴사 핵심부)",   color: "#992200" },
+    { label: "ED (주변 부종)",       color: "#cc6600" },
+    { label: "ET (조영증강 종양)",   color: "#ffee00" },
+  ],
+  MEN: [
+    { label: "ET (조영증강 종양)",   color: "#992200" },
+    { label: "NE-T (비조영증강)",    color: "#cc6600" },
+    { label: "SNFH (부종/침윤)",     color: "#ffee00" },
+  ],
+  MET: [
+    { label: "NETC (괴사+낭포)",     color: "#992200" },
+    { label: "SNFH (부종/침윤)",     color: "#cc6600" },
+    { label: "ET (조영증강 종양)",   color: "#ffee00" },
+  ],
+};
+
 const NiiVueViewer = forwardRef(function NiiVueViewer(
-  { subjectId, availableModalities, fileExts = {} },
+  { subjectId, availableModalities, fileExts = {}, prediction = null },
   ref
 ) {
   const canvasRef = useRef(null);
@@ -214,13 +232,11 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
 
       {/* 색상 범례 */}
       {showSeg && availableModalities.includes("seg") && (
-        <div className="flex items-center gap-4 px-3 py-1.5 bg-gray-800 border-b border-gray-700 text-xs text-gray-400">
-          <span className="font-medium text-gray-300">SEG 범례:</span>
-          {[
-            { label: "NCR (괴사)", color: "#992200" },
-            { label: "ED (부종)",  color: "#cc6600" },
-            { label: "ET (조영증강)", color: "#ffee00" },
-          ].map(({ label, color }) => (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-1.5 bg-gray-800 border-b border-gray-700 text-xs text-gray-400">
+          <span className="font-medium text-gray-300 shrink-0">
+            SEG 범례{prediction ? ` (${prediction})` : ""}:
+          </span>
+          {(SEG_LABELS[prediction] ?? SEG_LABELS.GLI).map(({ label, color }) => (
             <span key={label} className="flex items-center gap-1">
               <span
                 className="inline-block w-3 h-3 rounded-sm border border-gray-600"
@@ -229,6 +245,9 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
               {label}
             </span>
           ))}
+          {prediction && prediction !== "GLI" && (
+            <span className="text-gray-500 text-[10px]">※ BraTS {prediction} 모델 레이블 기준</span>
+          )}
         </div>
       )}
 

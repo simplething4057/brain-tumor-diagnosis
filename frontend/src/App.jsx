@@ -184,6 +184,7 @@ export default function App() {
               subjectId={subjectId}
               availableModalities={availableModalities}
               fileExts={fileExts}
+              prediction={result?.prediction ?? null}
             />
           ) : (
             <div className="flex flex-col items-center justify-center h-full text-center">
