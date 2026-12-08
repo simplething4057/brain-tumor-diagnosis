@@ -1,89 +1,454 @@
-# Brain Tumor Diagnosis
+# Brain Tumor 3-Class Diagnosis System
 
-GLI · MEN · MET 3종 뇌종양 분류 + NiiVue 3D MRI 뷰어 + RAG 방사선 소견 보고서 자동 생성
+뇌 MRI 파일(`.nii`)을 업로드하면 **GLI(신경교종) · MEN(뇌수막종) · MET(전이성 뇌종양)** 3종을 자동 분류하고, NiiVue 기반 3D MRI 뷰어와 RAG+LLM 한국어 방사선 소견 보고서를 제공하는 풀스택 의료 AI 플랫폼입니다.
 
-## 스택
+---
 
-| 레이어 | 기술 |
-|--------|------|
-| Frontend | React 19 + Vite · NiiVue · Tailwind CSS |
-| Backend | FastAPI · SQLAlchemy · PostgreSQL |
-| ML | scikit-learn Random Forest · MONAI SegResNet |
-| RAG | ChromaDB · Claude Haiku / Groq / Ollama |
-| 인프라 | Docker Compose |
+## 목차
 
-## 빠른 시작
+1. [시스템 아키텍처](#시스템-아키텍처)
+2. [예측 모드](#예측-모드)
+3. [기술 스택](#기술-스택)
+4. [구현 과정](#구현-과정)
+5. [트러블슈팅](#트러블슈팅)
+6. [설치 및 실행](#설치-및-실행)
+7. [디렉토리 구조](#디렉토리-구조)
 
-```bash
-# .env 파일 생성 (backend/.env)
-cp backend/.env.example backend/.env
+---
 
-# 컨테이너 빌드 & 실행
-docker compose up --build
+## 시스템 아키텍처
 
-# 프론트엔드 개발 서버 (별도 터미널)
-cd frontend && npm install && npm run dev
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    Frontend (React 19 + Vite)                │
+│  FileUpload → NiiVueViewer(3D) → ResultPanel(보고서)         │
+└───────────────────────────┬─────────────────────────────────┘
+                            │ REST API (axios)
+┌───────────────────────────▼─────────────────────────────────┐
+│                     Backend (FastAPI)                        │
+│                                                              │
+│  POST /api/predict                                           │
+│    └─ pipeline/predict.py                                   │
+│         ├─ [seg]    nibabel → 세그 마스크 → 21개 특징 추출   │
+│         ├─ [hybrid] GLI=업로드 seg / MEN·MET=BraTS Docker   │
+│         ├─ [no_seg] SegResNet → (실패 시) BraTS Docker      │
+│         └─ Random Forest → GLI/MEN/MET 분류                  │
+│                                                              │
+│  POST /api/report/{id}                                       │
+│    └─ rag/report_generator.py                               │
+│         ├─ ChromaDB (RAG) → WHO CNS 가이드라인 검색          │
+│         └─ Claude Haiku / Groq / Ollama → 보고서 생성        │
+│                                                              │
+│  PostgreSQL ←→ SQLAlchemy ORM                               │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-접속: http://localhost:3000
+### ML 파이프라인
 
-## 환경변수 (.env)
+```
+업로드 파일 조합 감지
+    │
+    ├─ seg만 → [seg 모드]
+    │    └─ nibabel → 동일 마스크를 GLI·MEN·MET에 복사 → 레이블 재해석
+    │
+    ├─ seg + MRI → [hybrid 모드] ★ 최고 정확도
+    │    ├─ GLI: 업로드 seg 직접 사용 (BraTS 표준 레이블 가정)
+    │    └─ MEN·MET: BraTS 2023 Docker 타입별 세그멘테이션
+    │
+    └─ MRI만 → [no_seg 모드]
+         ├─ SegResNet (MONAI) → 세그멘테이션 시도
+         └─ 실패 시 BraTS Docker fallback (GLI·MEN·MET 각각)
+                │
+                ▼
+        feature_extractor.py
+          타입별 7개 × 3종 = 21차원 특징 벡터
+          (total_voxels, total_volume_mm3, et_ratio, edema_ratio,
+           core_ratio, lesion_count, has_tumor)
+                │
+                ▼
+        Random Forest Classifier (meta_classifier.pkl)
+                │
+                ▼
+        예측 결과 + 확률 (GLI / MEN / MET)
+```
+
+---
+
+## 예측 모드
+
+| 모드 | 업로드 파일 | GLI 세그 | MEN 세그 | MET 세그 | 정확도 |
+|------|------------|---------|---------|---------|-------|
+| `seg` | seg만 | 업로드 파일 복사 | 동일 파일 레이블 재해석 | 동일 파일 레이블 재해석 | 기본 |
+| **`hybrid`** | **seg + MRI** | **업로드 파일 직접 사용** | **BraTS Docker 전용 모델** | **BraTS Docker 전용 모델** | **최고** |
+| `no_seg` | MRI 채널만 | SegResNet / BraTS Docker | 동일 | 동일 | 높음 |
+
+> **BraTS 레이블 주의**: 타입마다 레이블 번호 의미가 다릅니다.  
+> GLI: `1=NCR, 2=ED, 3=ET` / MEN: `1=ET, 2=NE-T, 3=SNFH` / MET: `1=NETC, 2=SNFH, 3=ET`  
+> `feature_extractor.py`의 `ET_LABEL`, `EDEMA_LABEL`, `CORE_LABEL` 딕셔너리가 타입별로 올바른 번호를 처리합니다.
+
+---
+
+## 기술 스택
+
+### 딥러닝 / ML
+
+| 기술 | 역할 | 설명 |
+|------|------|------|
+| **MONAI SegResNet** | 뇌 병변 세그멘테이션 | UCSF 데이터셋으로 학습된 3D 세그멘테이션 모델. BraTS 형식 마스크(NCR/ED/ET) 출력. 가중치 없을 시 BraTS Docker로 자동 fallback |
+| **BraTS 2023 Docker** | 타입별 전용 세그멘테이션 | `AdultGliomaPreTreatmentSegmenter` · `MeningiomaSegmenter` · `MetastasesSegmenter`. hybrid 모드에서 MEN·MET 전용 추론에 사용 |
+| **Random Forest** | 3종 분류기 | 21개 정량적 특징(부피·ET 비율·부종·병변 수 등)으로 GLI/MEN/MET 분류. `feature_importances_`로 근거 확인 가능 |
+| **nibabel** | NIfTI 처리 | `.nii` / `.nii.gz` 형식 MRI·세그멘테이션 파일 로드, voxel→mm³ 변환 |
+
+### 백엔드
+
+| 기술 | 역할 | 설명 |
+|------|------|------|
+| **FastAPI** | REST API | 비동기 엔드포인트, multipart 파일 업로드. `asyncio.Semaphore(1)`로 동시 ML 추론 1개 제한 |
+| **Uvicorn** | ASGI 서버 | FastAPI 비동기 런타임 |
+| **SQLAlchemy 2.0** | ORM | 동기·비동기 세션 혼용. `asyncpg` 호환 문제로 `psycopg2` 사용(URL 자동 변환) |
+| **PostgreSQL 15** | 관계형 DB | 예측 결과, 보고서, Job 상태 영구 저장 |
+| **ChromaDB** | 벡터 DB | WHO CNS 가이드라인 임베딩. `all-MiniLM-L6-v2` (384d, cosine). 증분 로드 + 스키마 마이그레이션 자동화 |
+| **Loguru** | 로깅 | 구조화된 로그, 모드별 추론 흐름 추적 |
+
+### LLM 보고서 생성
+
+| 값 | LLM | 비고 |
+|----|-----|------|
+| `claude` | Claude Haiku (claude-haiku-4-5) | 고품질 한국어, 추천 |
+| `groq` | Groq llama-3.3-70b-versatile | 클라우드 고속 처리 |
+| `ollama` | Ollama Llama3:8b (기본값) | 로컬 환경, 오프라인 가능 |
+
+### 프론트엔드
+
+| 기술 | 역할 | 설명 |
+|------|------|------|
+| **React 19 + Vite** | UI 프레임워크 | 컴포넌트 기반 SPA |
+| **Tailwind CSS 4** | 스타일링 | 다크 테마 유틸리티 클래스 |
+| **NiiVue** | 3D MRI 뷰어 | WebGL 기반 NIfTI 렌더링. 커스텀 `brats_seg` LUT로 NCR(붉은색)/ED(주황색)/ET(노란색) 오버레이 |
+| **axios** | HTTP 클라이언트 | 백엔드 API 통신, Job 상태 폴링 |
+
+### 인프라
+
+| 기술 | 역할 | 설명 |
+|------|------|------|
+| **Docker Compose** | 컨테이너화 | 백엔드 + PostgreSQL 단일 명령 실행. BraTS Docker 소켓 마운트 포함 |
+| **pytest** | 테스트 | 단위 33개 + 통합 10개 = 43 passed, 1 skipped |
+
+---
+
+## 구현 과정
+
+### Phase 1 — ML 파이프라인 설계
+
+BraTS 2023 세그멘테이션 마스크에서 nibabel로 복셀 통계를 추출하는 `feature_extractor.py` 작성. GLI · MEN · MET 각 타입의 레이블 맵이 다르다는 점을 발견하고, `ET_LABEL` / `EDEMA_LABEL` / `CORE_LABEL` 딕셔너리로 타입별 올바른 레이블 번호를 처리. 7개 특징 × 3 타입 = 21차원 벡터로 Random Forest 분류기 학습.
+
+### Phase 2 — BraTS Docker 연동 및 3종 분류
+
+`brainlesion/brats` 패키지의 `AdultGliomaPreTreatmentSegmenter`, `MeningiomaSegmenter`, `MetastasesSegmenter`를 Docker 컨테이너로 실행하는 `brats_infer.py` 작성. `run_all_types()` / `run_selected_types()` 구조로 hybrid 모드에서 MEN·MET만 선택 실행 가능하도록 설계.
+
+### Phase 3 — FastAPI 백엔드 + PostgreSQL
+
+비동기 Job 패턴 도입: 파일 업로드 즉시 `job_id` 반환 → `asyncio.create_task()`로 ML 추론 백그라운드 실행. `asyncio.Semaphore(1)`로 동시 추론 1개 제한. 서버 재시작 후 폴링 복구를 위해 `JobRecord` 테이블에 상태 영속화.
+
+### Phase 4 — NiiVue 3D 뷰어 + BraTS 컬러맵
+
+NiiVue의 LUT 인덱스 계산 방식(`value / cal_max × 255`)을 분석하여 256-entry `brats_seg` 커스텀 컬러맵 구현. `cal_min=0.5, cal_max=4.0`으로 불연속 레이블 렌더링. Subject 전환 시 `activeModality` 상태 리셋 버그 수정.
+
+### Phase 5 — RAG 파이프라인
+
+16개 WHO CNS 가이드라인 문서를 `builtin_docs.json`으로 외부화. `all-MiniLM-L6-v2`로 임베딩 후 ChromaDB 저장. 슬라이딩 윈도 청킹(size=300, overlap=50). 쿼리 조합에 신뢰도·병변 수·종양 크기 반영. 서버 재시작 시 `doc_id` 메타데이터 없는 구 스키마 자동 감지 → 재인덱싱.
+
+### Phase 6 — hybrid 모드 구현
+
+seg 단독 모드에서 동일 마스크를 3종에 복사해 레이블 재해석하는 방식의 한계 발견. seg + MRI 채널을 함께 업로드하면 GLI는 업로드 seg, MEN·MET는 BraTS Docker 타입별 추론을 수행하는 `run_prediction_hybrid()` 추가. BraTS Docker 실패 시 seg 단독 모드로 자동 fallback.
+
+### Phase 7 — 코드 품질 및 보안 개선
+
+Python 3.12 호환성(`asyncio.get_event_loop()` → `get_running_loop()` 7곳), datetime UTC 경고 해소(`datetime.utcnow` → `datetime.now(timezone.utc)`), CORS+Credentials 와일드카드 충돌 수정, 파일 크기 500MB 제한, DB 인덱스 추가, AI 보고서 면책 조항 자동 첨부.
+
+---
+
+## 트러블슈팅
+
+### T1. `WindowsPath` — Linux 컨테이너에서 pickle 오류
+
+**문제** Windows에서 저장한 `meta_classifier.pkl`을 Linux 컨테이너에서 로드 시 `WindowsPath` 클래스 없음 오류.
+
+**탐색** pickle은 경로 객체를 OS별 클래스(`pathlib.WindowsPath`)로 직렬화. Linux에는 해당 클래스가 없음.
+
+**해결** 커스텀 `_CrossPlatformUnpickler` 작성 — `WindowsPath` 클래스 요청 시 `PurePosixPath`로 대체.
+
+```python
+class _CrossPlatformUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        if module == "pathlib" and name == "WindowsPath":
+            return pathlib.PurePosixPath
+        return super().find_class(module, name)
+```
+
+---
+
+### T2. `No module named 'src'` (Docker)
+
+**문제** Docker 컨테이너에서 `ml_pipeline/src/` 패키지를 찾지 못해 ImportError.
+
+**탐색** 컨테이너 내부 `sys.path` 확인 → `/ml_pipeline`이 PYTHONPATH에 없음.
+
+**해결** `backend/Dockerfile`에 환경변수 추가 및 런타임에 동적 경로 등록.
+
+```dockerfile
+ENV PYTHONPATH="/ml_pipeline:${PYTHONPATH}"
+```
+
+```python
+# backend/pipeline/predict.py
+_ml_root = str(settings.ml_path)
+if _ml_root not in sys.path:
+    sys.path.insert(0, _ml_root)
+```
+
+---
+
+### T3. Random Forest 특징 컬럼명 불일치
+
+**문제** `feature_extractor` 반환값(`gli_total_volume_mm3`)과 `FEAT_COLS` 정의 불일치로 KeyError.
+
+**탐색** 두 파일의 키 명칭 비교.
+
+**해결** `FEAT_COLS`를 소문자 prefix + 표준 suffix 조합으로 통일.
+
+```python
+FEAT_COLS = [f"{c.lower()}_{f}" for c in CLASSES
+             for f in ["total_voxels", "total_volume_mm3", "et_ratio",
+                       "edema_ratio", "core_ratio", "lesion_count", "has_tumor"]]
+```
+
+---
+
+### T4. NiiVue `brats_seg` 컬러맵 색상 미적용
+
+**문제** 레이블(0~3)에 색상 지정 후에도 단색만 표시.
+
+**탐색** NiiVue LUT 인덱스 계산 방식: `Math.round((value / cal_max) × 255)`. 단순 레이블 번호 ≠ LUT 인덱스.
+
+**해결** 256-entry LUT + `cal_min=0.5, cal_max=4.0` 설정으로 불연속 레이블 정확 매핑.
+
+```javascript
+// label 1→64, 2→128, 3→191 인덱스에 색상 주입
+const idx = Math.round((label / 4.0) * 255);
+lut[idx * 4 + 0] = r;  // R
+lut[idx * 4 + 1] = g;  // G
+lut[idx * 4 + 2] = b;  // B
+lut[idx * 4 + 3] = 255; // A
+```
+
+---
+
+### T5. NiiVue `toUpperCase` 오류
+
+**문제** Blob URL로 볼륨 전달 시 확장자 인식 실패.
+
+**탐색** NiiVue가 URL에서 확장자를 파싱해 파일 타입 결정. Blob URL에 확장자 없음.
+
+**해결** 볼륨 객체에 `name` 필드 추가.
+
+```javascript
+{ url: blobUrl, name: `${modality}.nii.gz` }
+```
+
+---
+
+### T6. Subject 전환 시 404 오류 (모달리티 리셋 버그)
+
+**문제** 이전 Subject의 모달리티(`t1c`)가 없는 새 Subject로 전환 시 404.
+
+**탐색** `activeModality` 상태가 Subject 전환 시 초기화되지 않음.
+
+**해결** `subjectId` 변경 감지 시 첫 번째 유효 모달리티로 자동 리셋.
+
+```javascript
+useEffect(() => {
+  const defaultMod = availableModalities.includes("t1c")
+    ? "t1c"
+    : availableModalities[0];
+  setActiveModality(defaultMod);
+}, [subjectId]);
+```
+
+---
+
+### T7. Python 3.12 — `asyncio.get_event_loop()` DeprecationWarning
+
+**문제** Python 3.10부터 Deprecation Warning, 3.12에서 RuntimeError 발생 가능.
+
+**탐색** `db/crud.py` (7곳), `db/database.py`, `tests/unit/test_crud.py`에서 `get_event_loop()` 사용 확인.
+
+**해결** 비동기 컨텍스트에서 `get_running_loop()`로 전면 교체.
+
+```python
+# Before
+loop = asyncio.get_event_loop()
+# After
+loop = asyncio.get_running_loop()
+```
+
+---
+
+### T8. CORS + Credentials 와일드카드 충돌
+
+**문제** `allow_origins=["*"]`와 `allow_credentials=True` 동시 사용 시 브라우저 보안 정책 오류.
+
+**탐색** CORS 스펙: 자격증명(쿠키/Authorization) 포함 요청에는 와일드카드 오리진 금지.
+
+**해결** `CORS_ORIGINS=*`일 때 `allow_credentials=False`로 자동 처리.
+
+```python
+_cors_origins = [o.strip() for o in settings.cors_origins.split(",")]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=settings.cors_origins != "*",
+    ...
+)
+```
+
+---
+
+### T9. hybrid 모드 — MRI 채널 부족 시 오류
+
+**문제** seg + 일부 MRI 채널만 업로드 시 Docker 추론에서 `NoneType` 오류.
+
+**탐색** BraTS Docker는 T1c + T2f 최소 필요. 없는 채널은 `None`.
+
+**해결** 누락 채널을 가장 유사한 채널로 대체 후, 최소 채널 없을 시 seg 단독 모드로 fallback.
+
+```python
+t1c = mri_paths.get("t1c") or mri_paths.get("t1n")
+t2f = mri_paths.get("t2f") or mri_paths.get("t2w")
+if not (t1c and t2f):
+    return run_prediction(subject_id, seg_nii_path)  # fallback
+```
+
+---
+
+### T10. `.nii.gz` 확장자 보존 — nibabel 타입 감지 실패
+
+**문제** `.nii.gz` 파일을 `.nii`로 저장하면 nibabel이 파일 타입을 잘못 인식.
+
+**탐색** nibabel은 확장자로 압축 여부를 판단. `.nii.gz` → `.nii`로 변경하면 gzip 헤더 오류.
+
+**해결** 업로드 파일의 원본 확장자를 보존해 저장.
+
+```python
+seg_ext = ".nii.gz" if seg_nii_path.name.endswith(".nii.gz") else ".nii"
+dst = out_dir / f"{subject_id}{seg_ext}"
+shutil.copy2(seg_nii_path, dst)
+```
+
+---
+
+## 설치 및 실행
+
+### 사전 요구사항
+
+- Docker Desktop (BraTS Docker 추론용)
+- Node.js 18+
+- LLM API 키 (Groq / Claude 사용 시)
+
+### 1. 환경변수 설정
+
+```bash
+cp backend/.env.example backend/.env
+# .env 편집 — LLM_BACKEND, API 키 등 설정
+```
 
 ```env
 DATABASE_URL=postgresql://btuser:btpass@db:5432/brain_tumor
 LLM_BACKEND=ollama           # ollama | groq | claude
 GROQ_API_KEY=                # Groq 사용 시
 CLAUDE_API_KEY=              # Claude Haiku 사용 시
-
-# 배포 시 CORS 오리진을 반드시 프론트 도메인으로 제한
-CORS_ORIGINS=https://your-frontend-domain.com
+CORS_ORIGINS=http://localhost:3000
 ```
 
-## ⚠️ 보안 주의사항 (개발 전용 설정)
+### 2. 백엔드 + DB 실행
 
-이 프로젝트는 **로컬 개발 및 포트폴리오 데모** 목적으로 설계되었습니다. 외부 배포 전에 반드시 아래 항목을 확인하세요.
-
-### Docker 소켓 마운트
-
-`docker-compose.yml`에 아래 설정이 포함되어 있습니다:
-
-```yaml
-volumes:
-  - /var/run/docker.sock:/var/run/docker.sock
+```powershell
+docker compose up --build
 ```
 
-이 설정은 BraTS Docker 추론에 필요하지만, **백엔드 컨테이너가 호스트 Docker 데몬 전체에 접근 가능**하게 합니다. 프로덕션 환경에서는 Kubernetes Job 또는 별도 큐(Celery + Redis)로 대체하세요.
+### 3. 프론트엔드 실행
 
-### 인증 없는 API
+```powershell
+cd frontend
+npm install
+npm run dev
+# http://localhost:3000 접속
+```
 
-현재 모든 API 엔드포인트에 인증이 없습니다. 외부 배포 시 JWT 미들웨어를 추가하거나 역방향 프록시(nginx)에서 접근을 제한하세요.
+### 4. 테스트 실행
 
-### CORS
+```powershell
+cd backend
+pytest tests/ -v
+# 43 passed, 1 skipped (BraTS Docker 미설치 환경 skip)
+```
 
-기본값은 `CORS_ORIGINS=*`(전체 허용)입니다. 배포 시 반드시 `.env`에서 프론트 도메인으로 제한하세요.
+---
 
-## 의료 면책
-
-> **이 소프트웨어는 연구 목적으로 제작된 AI 보조 도구입니다.**  
-> AI가 생성한 모든 분류 결과 및 방사선 소견 보고서는 임상 진단을 대체하지 않습니다.  
-> 환자 치료 결정은 반드시 자격을 갖춘 의료 전문가의 판단에 따라야 합니다.
-
-## 프로젝트 구조
+## 디렉토리 구조
 
 ```
 brain-tumor-diagnosis/
 ├── backend/
-│   ├── api/routes.py          # FastAPI 엔드포인트
-│   ├── core/config.py         # 환경변수 설정
-│   ├── db/                    # SQLAlchemy 모델·CRUD
-│   ├── pipeline/predict.py    # RF 분류 · SegResNet · BraTS fallback
-│   ├── rag/                   # ChromaDB + LLM 보고서 생성
-│   └── tests/                 # 단위·통합 테스트 43개
-├── frontend/
-│   └── src/
-│       ├── components/NiiVueViewer.jsx   # 3D MRI 뷰어
-│       ├── components/ResultPanel.jsx    # 결과·보고서 패널
-│       └── App.jsx
-├── ml_pipeline/               # 모델 학습 코드 및 가중치
-└── docker-compose.yml
+│   ├── api/routes.py              # FastAPI 엔드포인트 (파일 업로드·Job 관리)
+│   ├── core/config.py             # pydantic-settings 환경변수
+│   ├── db/
+│   │   ├── models.py              # SQLAlchemy ORM (PredictionRecord·JobRecord)
+│   │   └── crud.py                # 비동기 래핑 CRUD
+│   ├── pipeline/
+│   │   ├── predict.py             # seg·hybrid·no_seg 모드 분기
+│   │   └── segresnet_infer.py     # MONAI SegResNet 추론
+│   ├── rag/
+│   │   ├── report_generator.py    # RAG 쿼리 조합 + LLM 보고서 생성
+│   │   ├── vectorstore.py         # ChromaDB 임베딩·검색·증분 로드
+│   │   └── builtin_docs.json      # WHO CNS 가이드라인 16개 문서
+│   ├── tests/
+│   │   ├── unit/                  # 33개 단위 테스트
+│   │   └── integration/           # 10개 통합 테스트
+│   └── main.py                    # FastAPI 앱·CORS·lifespan
+├── frontend/src/
+│   ├── components/
+│   │   ├── NiiVueViewer.jsx       # 3D MRI 뷰어 (brats_seg LUT)
+│   │   ├── ResultPanel.jsx        # 결과·보고서 패널
+│   │   └── FileUpload.jsx         # NIfTI 다중 파일 업로드
+│   └── App.jsx
+├── ml_pipeline/
+│   ├── src/
+│   │   ├── classifier/
+│   │   │   ├── feature_extractor.py  # 21개 특징 추출 (타입별 레이블 맵)
+│   │   │   └── meta_classifier.py    # Random Forest 래퍼
+│   │   └── inference/
+│   │       └── brats_infer.py        # BraTS Docker 3종 추론
+│   └── models/weights/
+│       ├── meta_classifier.pkl        # 학습된 RF 분류기
+│       └── best_ucsf_segresnet.pth   # MONAI SegResNet 가중치
+├── docker-compose.yml
+└── backend/.env.example
 ```
+
+---
+
+## ⚠️ 보안 주의사항 (개발 전용 설정)
+
+이 프로젝트는 **로컬 개발 및 포트폴리오 데모** 목적입니다. 외부 배포 전 반드시 확인하세요.
+
+| 항목 | 현재 상태 | 프로덕션 권장 사항 |
+|------|----------|-----------------|
+| **Docker 소켓 마운트** | `/var/run/docker.sock` 마운트 중 | Kubernetes Job 또는 Celery + Redis 큐로 대체 |
+| **API 인증** | 없음 (전체 오픈) | JWT 미들웨어 또는 nginx 역방향 프록시 |
+| **CORS** | 기본값 `*` | `.env`에서 프론트 도메인으로 명시적 제한 |
+| **파일 저장** | 로컬 `/app/uploads` | S3 등 오브젝트 스토리지 이전 권장 |
+
+---
+
+> **면책 고지** 본 시스템은 AI 보조 진단 도구입니다. AI가 생성한 모든 분류 결과 및 방사선 소견 보고서는 임상 진단을 대체하지 않습니다. 최종 의학적 판단은 반드시 신경방사선과 전문의의 판독이 필요합니다. **연구·학습 목적으로만 사용하세요.**
