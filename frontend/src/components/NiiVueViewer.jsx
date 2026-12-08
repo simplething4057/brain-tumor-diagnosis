@@ -232,22 +232,26 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
 
       {/* 색상 범례 */}
       {showSeg && availableModalities.includes("seg") && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-1.5 bg-gray-800 border-b border-gray-700 text-xs text-gray-400">
-          <span className="font-medium text-gray-300 shrink-0">
-            SEG 범례{prediction ? ` (${prediction})` : ""}:
-          </span>
-          {(SEG_LABELS[prediction] ?? SEG_LABELS.GLI).map(({ label, color }) => (
-            <span key={label} className="flex items-center gap-1">
-              <span
-                className="inline-block w-3 h-3 rounded-sm border border-gray-600"
-                style={{ background: color }}
-              />
-              {label}
+        <div className="flex flex-col px-3 py-1.5 bg-gray-800 border-b border-gray-700 text-xs text-gray-400 gap-1">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-medium text-gray-300 shrink-0">
+              SEG 범례{prediction ? ` (${prediction})` : ""}:
             </span>
-          ))}
-          {prediction && prediction !== "GLI" && (
-            <span className="text-gray-500 text-[10px]">※ BraTS {prediction} 모델 레이블 기준</span>
-          )}
+            {(SEG_LABELS[prediction] ?? SEG_LABELS.GLI).map(({ label, color }) => (
+              <span key={label} className="flex items-center gap-1">
+                <span
+                  className="inline-block w-3 h-3 rounded-sm border border-gray-600"
+                  style={{ background: color }}
+                />
+                {label}
+              </span>
+            ))}
+          </div>
+          <span className="text-gray-500 text-[10px]">
+            {prediction
+              ? `※ 예측 결과 ${prediction}에 맞는 레이블이 표시됩니다. BraTS 종양 타입마다 같은 번호가 다른 조직을 의미합니다.`
+              : "※ 예측 완료 후 종양 타입(GLI·MEN·MET)에 따라 레이블이 자동으로 변경됩니다."}
+          </span>
         </div>
       )}
 
