@@ -16,6 +16,14 @@ class PredictionRecord(Base):
     met_prob: Mapped[float] = mapped_column(Float)
     features: Mapped[dict] = mapped_column(JSON, nullable=True)
     report: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # ── MDT 다학제 협진 보고서 ────────────────────────────────────────────────
+    mdt_report: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # ── Radiogenomics 추정 결과 ───────────────────────────────────────────────
+    radiogenomics: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # ── 종단 추적 (Longitudinal Tracking) ────────────────────────────────────
+    patient_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    scan_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    scan_label: Mapped[str | None] = mapped_column(String(100), nullable=True)  # e.g. "Baseline", "Post-op week 4"
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=lambda: datetime.now(timezone.utc), index=True
     )
@@ -29,7 +37,13 @@ class PredictionRecord(Base):
             "gli_prob": self.gli_prob,
             "men_prob": self.men_prob,
             "met_prob": self.met_prob,
+            "features": self.features,
             "report": self.report,
+            "mdt_report": self.mdt_report,
+            "radiogenomics": self.radiogenomics,
+            "patient_id": self.patient_id,
+            "scan_date": self.scan_date.isoformat() if self.scan_date else None,
+            "scan_label": self.scan_label,
             "created_at": self.created_at.isoformat(),
         }
 

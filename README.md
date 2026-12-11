@@ -1,6 +1,6 @@
 # Brain Tumor 3-Class Diagnosis System
 
-뇌 MRI 파일(`.nii`)을 업로드하면 **GLI(신경교종) · MEN(뇌수막종) · MET(전이성 뇌종양)** 3종을 자동 분류하고, NiiVue 기반 3D MRI 뷰어와 RAG+LLM 한국어 방사선 소견 보고서를 제공하는 풀스택 의료 AI 플랫폼입니다.
+뇌 MRI 파일(`.nii`)을 업로드하면 **GLI(신경교종) · MEN(뇌수막종) · MET(전이성 뇌종양)** 3종을 자동 분류하고, NiiVue 기반 3D MRI 뷰어 · RAG+LLM 한국어 방사선 소견 보고서 · 라디오제노믹스 추정 · 임상시험 매칭 · MDT 다학제 협진 보고서 · RANO 종단 추적까지 제공하는 풀스택 의료 AI 플랫폼입니다.
 
 ---
 
@@ -8,39 +8,47 @@
 
 1. [시스템 아키텍처](#시스템-아키텍처)
 2. [예측 모드](#예측-모드)
-3. [기술 스택](#기술-스택)
-4. [구현 과정](#구현-과정)
-5. [트러블슈팅](#트러블슈팅)
-6. [설치 및 실행](#설치-및-실행)
-7. [디렉토리 구조](#디렉토리-구조)
+3. [고급 분석 기능](#고급-분석-기능)
+4. [기술 스택](#기술-스택)
+5. [구현 과정](#구현-과정)
+6. [트러블슈팅](#트러블슈팅)
+7. [설치 및 실행](#설치-및-실행)
+8. [디렉토리 구조](#디렉토리-구조)
 
 ---
 
 ## 시스템 아키텍처
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                    Frontend (React 19 + Vite)                │
-│  FileUpload → NiiVueViewer(3D) → ResultPanel(보고서)         │
-└───────────────────────────┬─────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│                    Frontend (React 19 + Vite)                    │
+│  FileUpload → NiiVueViewer(3D) → ResultPanel(보고서)             │
+│  RadiogenomicsPanel · TrialsPanel · MDTPanel · TimelinePanel     │
+└───────────────────────────┬─────────────────────────────────────┘
                             │ REST API (axios)
-┌───────────────────────────▼─────────────────────────────────┐
-│                     Backend (FastAPI)                        │
-│                                                              │
-│  POST /api/predict                                           │
-│    └─ pipeline/predict.py                                   │
-│         ├─ [seg]    nibabel → 세그 마스크 → 21개 특징 추출   │
-│         ├─ [hybrid] GLI=업로드 seg / MEN·MET=BraTS Docker   │
-│         ├─ [no_seg] SegResNet → (실패 시) BraTS Docker      │
-│         └─ Random Forest → GLI/MEN/MET 분류                  │
-│                                                              │
-│  POST /api/report/{id}                                       │
-│    └─ rag/report_generator.py                               │
-│         ├─ ChromaDB (RAG) → WHO CNS 가이드라인 검색          │
-│         └─ Claude Haiku / Groq / Ollama → 보고서 생성        │
-│                                                              │
-│  PostgreSQL ←→ SQLAlchemy ORM                               │
-└──────────────────────────────────────────────────────────────┘
+┌───────────────────────────▼─────────────────────────────────────┐
+│                     Backend (FastAPI)                            │
+│                                                                  │
+│  POST /api/predict                                               │
+│    └─ pipeline/predict.py                                       │
+│         ├─ [seg]    nibabel → 세그 마스크 → 21개 특징 추출       │
+│         ├─ [hybrid] GLI=업로드 seg / MEN·MET=BraTS Docker       │
+│         ├─ [no_seg] SegResNet → (실패 시) BraTS Docker          │
+│         └─ Random Forest → GLI/MEN/MET 분류                      │
+│                                                                  │
+│  POST /api/report/{id}                                           │
+│    └─ rag/report_generator.py                                   │
+│         ├─ ChromaDB (RAG) → WHO CNS 가이드라인 검색              │
+│         └─ Claude Haiku / Groq / Ollama → 보고서 생성            │
+│                                                                  │
+│  GET  /api/radiogenomics/{id}  → services/radiogenomics.py      │
+│  GET  /api/trials/{id}         → services/trial_matching.py     │
+│  GET  /api/mdt/{id}            → services/mdt.py (LLM)          │
+│  PATCH /api/history/{id}/patient → 환자 ID·스캔 메타 등록       │
+│  GET  /api/patients/{pid}/timeline → RANO 종단 추적             │
+│                                                                  │
+│  PostgreSQL ←→ SQLAlchemy ORM (auto-migration on startup)       │
+└──────────────────────────────────────────────────────────────────┘
 ```
 
 ### ML 파이프라인
@@ -71,6 +79,19 @@
                 ▼
         예측 결과 + 확률 (GLI / MEN / MET)
 ```
+
+---
+
+## 고급 분석 기능
+
+예측 완료 후 `record_id`를 기반으로 추가 분석을 요청할 수 있습니다.
+
+| 기능 | 엔드포인트 | 설명 |
+|------|-----------|------|
+| **라디오제노믹스** | `GET /api/radiogenomics/{id}` | 영상 특징(ET비율·부종·병변 수)에서 IDH 변이·MGMT 메틸화 등 분자 마커 추정 |
+| **임상시험 매칭** | `GET /api/trials/{id}` | ClinicalTrials.gov API로 종양 타입·예측 결과에 맞는 임상시험 목록 반환 |
+| **MDT 보고서** | `GET /api/mdt/{id}` | 신경외과·신경종양학·방사선과·병리과 관점의 다학제 협진 보고서 LLM 생성 |
+| **종단 추적** | `PATCH /api/history/{id}/patient` + `GET /api/patients/{pid}/timeline` | 환자 ID·스캔 날짜·라벨 등록 → RANO 기준 반응 평가 타임라인 |
 
 ---
 
@@ -132,7 +153,7 @@
 | 기술 | 역할 | 설명 |
 |------|------|------|
 | **Docker Compose** | 컨테이너화 | 백엔드 + PostgreSQL 단일 명령 실행. BraTS Docker 소켓 마운트 포함 |
-| **pytest** | 테스트 | 단위 33개 + 통합 10개 = 43 passed, 1 skipped |
+| **pytest** | 테스트 | 단위 73개 + 통합 19개 = 92 passed, 2 skipped |
 
 ---
 
@@ -165,6 +186,17 @@ seg 단독 모드에서 동일 마스크를 3종에 복사해 레이블 재해�
 ### Phase 7 — 코드 품질 및 보안 개선
 
 Python 3.12 호환성(`asyncio.get_event_loop()` → `get_running_loop()` 7곳), datetime UTC 경고 해소(`datetime.utcnow` → `datetime.now(timezone.utc)`), CORS+Credentials 와일드카드 충돌 수정, 파일 크기 500MB 제한, DB 인덱스 추가, AI 보고서 면책 조항 자동 첨부.
+
+### Phase 8 — 고급 분석 기능 추가
+
+예측 결과를 기반으로 4가지 고급 분석 서비스 구현.
+
+- **라디오제노믹스**: 영상 특징(ET비율·부종·병변 수)에서 IDH·MGMT·1p19q 등 분자 마커 추정. 근거 기반 신뢰도 스코어 산출.
+- **임상시험 매칭**: ClinicalTrials.gov API(v2)를 종양 타입·예측 결과로 쿼리. 적격 기준·연구 단계·모집 상태 반환.
+- **MDT 보고서**: 신경외과·신경종양학·방사선과·병리과 4개 관점의 다학제 협진 보고서를 LLM으로 생성. 치료 권고·추적 계획 포함.
+- **RANO 종단 추적**: 환자 ID·스캔 날짜·라벨을 등록해 동일 환자의 시계열 예측 타임라인 조회. 종양 반응(CR/PR/SD/PD) 자동 판정.
+
+DB 컬럼 5개(`mdt_report`, `radiogenomics`, `patient_id`, `scan_date`, `scan_label`) 추가와 함께 `migrate_add_columns.py`를 `run_migrations()` 함수로 리팩터링하여 `lifespan`에서 서버 시작 시 자동 실행되도록 구현. 신규 컬럼이 없으면 추가, 이미 있으면 건너뜀.
 
 ---
 
@@ -390,7 +422,7 @@ npm run dev
 ```powershell
 cd backend
 pytest tests/ -v
-# 43 passed, 1 skipped (BraTS Docker 미설치 환경 skip)
+# 92 passed, 2 skipped (BraTS Docker 미설치 환경 skip)
 ```
 
 ---
@@ -400,11 +432,14 @@ pytest tests/ -v
 ```
 brain-tumor-diagnosis/
 ├── backend/
-│   ├── api/routes.py              # FastAPI 엔드포인트 (파일 업로드·Job 관리)
+│   ├── api/
+│   │   ├── routes.py              # FastAPI 엔드포인트 (파일 업로드·Job·고급 분석)
+│   │   └── rag_routes.py          # RAG 보고서 엔드포인트
 │   ├── core/config.py             # pydantic-settings 환경변수
 │   ├── db/
 │   │   ├── models.py              # SQLAlchemy ORM (PredictionRecord·JobRecord)
-│   │   └── crud.py                # 비동기 래핑 CRUD
+│   │   ├── crud.py                # 비동기 래핑 CRUD
+│   │   └── migrate_add_columns.py # DB 컬럼 마이그레이션 (lifespan 자동 실행)
 │   ├── pipeline/
 │   │   ├── predict.py             # seg·hybrid·no_seg 모드 분기
 │   │   └── segresnet_infer.py     # MONAI SegResNet 추론
@@ -412,15 +447,24 @@ brain-tumor-diagnosis/
 │   │   ├── report_generator.py    # RAG 쿼리 조합 + LLM 보고서 생성
 │   │   ├── vectorstore.py         # ChromaDB 임베딩·검색·증분 로드
 │   │   └── builtin_docs.json      # WHO CNS 가이드라인 16개 문서
+│   ├── services/
+│   │   ├── radiogenomics.py       # 영상 특징 → 분자 마커 추정
+│   │   ├── trial_matching.py      # ClinicalTrials.gov API 매칭
+│   │   ├── mdt.py                 # 다학제 협진 보고서 LLM 생성
+│   │   └── longitudinal.py        # RANO 종단 추적 타임라인
 │   ├── tests/
-│   │   ├── unit/                  # 33개 단위 테스트
-│   │   └── integration/           # 10개 통합 테스트
-│   └── main.py                    # FastAPI 앱·CORS·lifespan
+│   │   ├── unit/                  # 73개 단위 테스트
+│   │   └── integration/           # 19개 통합 테스트
+│   └── main.py                    # FastAPI 앱·CORS·lifespan (auto-migration 포함)
 ├── frontend/src/
 │   ├── components/
 │   │   ├── NiiVueViewer.jsx       # 3D MRI 뷰어 (brats_seg LUT)
 │   │   ├── ResultPanel.jsx        # 결과·보고서 패널
-│   │   └── FileUpload.jsx         # NIfTI 다중 파일 업로드
+│   │   ├── FileUpload.jsx         # NIfTI 다중 파일 업로드
+│   │   ├── RadiogenomicsPanel.jsx # 라디오제노믹스 추정 결과
+│   │   ├── TrialsPanel.jsx        # 임상시험 매칭 목록
+│   │   ├── MDTPanel.jsx           # 다학제 협진 보고서
+│   │   └── TimelinePanel.jsx      # RANO 종단 추적 타임라인
 │   └── App.jsx
 ├── ml_pipeline/
 │   ├── src/

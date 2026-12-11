@@ -1,17 +1,18 @@
 import { useState, useCallback } from "react";
 import { useDropzone } from "react-dropzone";
 
-// seg: 있으면 기존 파이프라인(seg → RF), 없으면 MRI → Docker segmenter 경로
 const MODALITIES = [
-  { key: "t1c", label: "T1C", required: false, color: "blue" },
-  { key: "t1n", label: "T1N", required: false, color: "blue" },
-  { key: "t2f", label: "T2F / FLAIR", required: false, color: "blue" },
-  { key: "t2w", label: "T2W", required: false, color: "blue" },
-  { key: "seg", label: "Segmentation", required: false, color: "orange" },
+  { key: "t1c", label: "T1C", required: false },
+  { key: "t1n", label: "T1N", required: false },
+  { key: "t2f", label: "T2F / FLAIR", required: false },
+  { key: "t2w", label: "T2W", required: false },
+  { key: "seg", label: "Segmentation", required: false, isOrange: true },
 ];
 
-function ModalityDropzone({ modality, file, onFile }) {
-  const { required, label, color } = modality;
+function ModalityDropzone({ modality, file, onFile, isDicomMode }) {
+  const { label, isOrange } = modality;
+  const hint = isDicomMode ? ".zip (DICOM 시리즈)" : ".nii / .nii.gz";
+
   const onDrop = useCallback(
     (accepted) => {
       if (accepted.length > 0) onFile(modality.key, accepted[0]);
@@ -21,7 +22,6 @@ function ModalityDropzone({ modality, file, onFile }) {
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    // .nii 파일은 브라우저마다 MIME 타입이 달라 accept 제한 없이 확장자로만 검증
     multiple: false,
   });
 
@@ -33,27 +33,20 @@ function ModalityDropzone({ modality, file, onFile }) {
           ? "border-brand-500 bg-brand-500 bg-opacity-10"
           : file
           ? "border-green-500 bg-green-500 bg-opacity-10"
-          : required
+          : isOrange
           ? "border-orange-500 border-opacity-60 hover:border-orange-400"
           : "border-gray-600 hover:border-gray-500"
       }`}
     >
       <input {...getInputProps()} />
-      <div className="flex items-center justify-center gap-2">
-        <span
-          className={`text-xs font-semibold uppercase ${
-            required ? "text-orange-400" : "text-blue-400"
-          }`}
-        >
-          {label}
-          {required && <span className="text-red-400 ml-0.5">*</span>}
-        </span>
-      </div>
+      <span className={`text-xs font-semibold uppercase ${isOrange ? "text-orange-400" : "text-blue-400"}`}>
+        {label}
+      </span>
       {file ? (
         <p className="text-xs text-green-400 mt-1 truncate">{file.name}</p>
       ) : (
         <p className="text-xs text-gray-500 mt-1">
-          {isDragActive ? "놓으세요" : ".nii / .nii.gz"}
+          {isDragActive ? "놓으세요" : hint}
         </p>
       )}
     </div>
@@ -62,16 +55,22 @@ function ModalityDropzone({ modality, file, onFile }) {
 
 export default function FileUploader({ onPredict, isLoading }) {
   const [files, setFiles] = useState({});
+  const [isDicomMode, setIsDicomMode] = useState(false);
 
   const handleFile = useCallback((key, file) => {
     setFiles((prev) => ({ ...prev, [key]: file }));
   }, []);
 
+  const handleModeToggle = (dicom) => {
+    setIsDicomMode(dicom);
+    setFiles({});
+  };
+
   const hasMRI = ["t1c", "t1n", "t2f", "t2w"].some((k) => !!files[k]);
 
   const handleSubmit = () => {
     if (!files.seg && !hasMRI) {
-      alert("seg.nii 또는 MRI 파일(T1C/T1N/T2F/T2W) 중 최소 1개를 업로드해 주세요.");
+      alert("seg 또는 MRI 파일(T1C/T1N/T2F/T2W) 중 최소 1개를 업로드해 주세요.");
       return;
     }
     onPredict(files);
@@ -85,6 +84,32 @@ export default function FileUploader({ onPredict, isLoading }) {
         MRI 파일 업로드
       </h2>
 
+      {/* 업로드 모드 토글 */}
+      <div className="flex rounded-lg overflow-hidden border border-gray-700 text-xs">
+        <button
+          onClick={() => handleModeToggle(false)}
+          className={`flex-1 py-1.5 transition font-medium ${
+            !isDicomMode ? "bg-brand-500 text-white" : "bg-gray-800 text-gray-400 hover:text-gray-200"
+          }`}
+        >
+          NIfTI
+        </button>
+        <button
+          onClick={() => handleModeToggle(true)}
+          className={`flex-1 py-1.5 transition font-medium ${
+            isDicomMode ? "bg-brand-500 text-white" : "bg-gray-800 text-gray-400 hover:text-gray-200"
+          }`}
+        >
+          DICOM (zip)
+        </button>
+      </div>
+
+      {isDicomMode && (
+        <p className="text-[10px] text-cyan-400 bg-cyan-900/20 border border-cyan-800 rounded px-2 py-1.5">
+          각 모달리티별 DICOM 시리즈를 개별 .zip으로 압축하여 업로드하세요.
+        </p>
+      )}
+
       <div className="grid grid-cols-1 gap-2">
         {MODALITIES.map((mod) => (
           <ModalityDropzone
@@ -92,6 +117,7 @@ export default function FileUploader({ onPredict, isLoading }) {
             modality={mod}
             file={files[mod.key]}
             onFile={handleFile}
+            isDicomMode={isDicomMode}
           />
         ))}
       </div>
@@ -116,7 +142,9 @@ export default function FileUploader({ onPredict, isLoading }) {
       </button>
 
       <p className="text-xs text-gray-500 text-center">
-        MRI(t1c/t1n/t2f/t2w) 또는 seg — 최소 1개 필요 (.nii / .nii.gz)
+        {isDicomMode
+          ? "모달리티별 DICOM .zip — 최소 1개 필요"
+          : "MRI(t1c/t1n/t2f/t2w) 또는 seg — 최소 1개 필요 (.nii / .nii.gz)"}
       </p>
       {!files.seg && hasMRI && (
         <p className="text-xs text-yellow-500 text-center">

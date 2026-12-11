@@ -77,6 +77,46 @@ async def update_report(db, record_id: int, report: str) -> PredictionRecord | N
     )
 
 
+# ── MDT / Radiogenomics / Longitudinal ───────────────────────────────────────
+
+def _update_fields_sync(record_id: int, **kwargs) -> PredictionRecord | None:
+    with SessionLocal() as s:
+        record = s.get(PredictionRecord, record_id)
+        if record:
+            for k, v in kwargs.items():
+                if hasattr(record, k):
+                    setattr(record, k, v)
+            s.commit()
+            s.refresh(record)
+        return record
+
+
+async def update_record_fields(record_id: int, **kwargs) -> PredictionRecord | None:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        None, functools.partial(_update_fields_sync, record_id, **kwargs)
+    )
+
+
+def _get_patient_timeline_sync(patient_id: str) -> list[PredictionRecord]:
+    with SessionLocal() as s:
+        from sqlalchemy import asc, nullsfirst
+        rows = s.execute(
+            select(PredictionRecord)
+            .where(PredictionRecord.patient_id == patient_id)
+            .order_by(
+                nullsfirst(asc(PredictionRecord.scan_date)),
+                asc(PredictionRecord.created_at),
+            )
+        ).scalars().all()
+        return list(rows)
+
+
+async def get_patient_timeline(patient_id: str) -> list[PredictionRecord]:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, _get_patient_timeline_sync, patient_id)
+
+
 # ── JobRecord CRUD ────────────────────────────────────────────────────────────
 
 def _create_job_sync(job_id: str, subject_id: str, mode: str, file_exts: dict) -> JobRecord:

@@ -81,6 +81,7 @@ export default function App() {
         prediction: finalData.prediction,
         confidence: finalData.confidence,
         probabilities: finalData.probabilities,
+        features: finalData.features || {},
         mode: finalData.mode,
       });
       setRecordId(finalData.record_id);

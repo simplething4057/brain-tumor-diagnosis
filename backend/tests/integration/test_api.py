@@ -132,3 +132,123 @@ class TestReport:
     def test_report_nonexistent_record(self, client):
         resp = client.post("/api/report/9999999")
         assert resp.status_code == 404
+
+
+# ── Radiogenomics ─────────────────────────────────────────────────────────────
+
+class TestRadiogenomics:
+    def test_radiogenomics_nonexistent_record_returns_404(self, client):
+        resp = client.post("/api/radiogenomics/9999999")
+        assert resp.status_code == 404
+
+    def test_radiogenomics_returns_correct_structure(self, client):
+        """history에 features 있는 레코드에 대해 radiogenomics 반환 구조 검증"""
+        history = client.get("/api/history").json()
+        records_with_features = [
+            r for r in history
+            if r.get("features") and r.get("prediction") in ("GLI", "MEN", "MET")
+        ]
+        if not records_with_features:
+            pytest.skip("features 있는 예측 기록 없음 — predict 먼저 실행")
+
+        record_id = records_with_features[0]["id"]
+        resp = client.post(f"/api/radiogenomics/{record_id}")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "radiogenomics" in data
+        rg = data["radiogenomics"]
+        for key in ("tumor_type", "grade_estimate", "grade_probability",
+                    "molecular_estimates", "disclaimer"):
+            assert key in rg, f"radiogenomics 키 '{key}' 없음"
+
+
+# ── Clinical Trial Matching ───────────────────────────────────────────────────
+
+class TestClinicalTrials:
+    def test_trials_nonexistent_record_returns_404(self, client):
+        resp = client.get("/api/trials/9999999")
+        assert resp.status_code == 404
+
+    def test_trials_returns_list(self, client):
+        """history에 레코드가 있으면 trials 엔드포인트가 list를 반환"""
+        history = client.get("/api/history").json()
+        if not history:
+            pytest.skip("예측 기록 없음 — predict 먼저 실행")
+
+        record_id = history[0]["id"]
+        resp = client.get(f"/api/trials/{record_id}", timeout=25.0)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "trials" in data
+        assert isinstance(data["trials"], list)
+        assert "total" in data
+
+
+# ── MDT ───────────────────────────────────────────────────────────────────────
+
+class TestMDT:
+    def test_mdt_nonexistent_record_returns_404(self, client):
+        resp = client.post("/api/mdt/9999999")
+        assert resp.status_code == 404
+
+    def test_mdt_returns_report_string(self, client):
+        """history에 레코드가 있으면 MDT 보고서를 문자열로 반환"""
+        history = client.get("/api/history").json()
+        records_with_features = [
+            r for r in history
+            if r.get("features") and r.get("prediction") in ("GLI", "MEN", "MET")
+        ]
+        if not records_with_features:
+            pytest.skip("features 있는 예측 기록 없음 — predict 먼저 실행")
+
+        record_id = records_with_features[0]["id"]
+        resp = client.post(f"/api/mdt/{record_id}", timeout=120.0)  # LLM 호출 시간
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "mdt_report" in data
+        assert isinstance(data["mdt_report"], str)
+        assert len(data["mdt_report"]) > 100
+
+
+# ── Longitudinal Tracking ─────────────────────────────────────────────────────
+
+class TestLongitudinal:
+    def test_set_patient_info_nonexistent_returns_404(self, client):
+        resp = client.patch(
+            "/api/history/9999999/patient",
+            params={"patient_id": "PT-TEST-001"},
+        )
+        assert resp.status_code == 404
+
+    def test_patient_timeline_empty_returns_empty_list(self, client):
+        resp = client.get("/api/patients/NONEXISTENT-PATIENT-XYZ-TEST/timeline")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["timeline"] == []
+        assert data["rano_assessments"] == []
+
+    def test_set_patient_info_and_timeline(self, client):
+        """실제 record에 patient_id를 연결하고 타임라인 조회"""
+        history = client.get("/api/history").json()
+        if len(history) < 1:
+            pytest.skip("예측 기록 없음 — predict 먼저 실행")
+
+        record_id = history[0]["id"]
+        patient_id = "INTEGRATION-TEST-PT-001"
+
+        # 환자 정보 연결
+        patch_resp = client.patch(
+            f"/api/history/{record_id}/patient",
+            params={"patient_id": patient_id, "scan_label": "Baseline"},
+        )
+        assert patch_resp.status_code == 200
+        updated = patch_resp.json()
+        assert updated["patient_id"] == patient_id
+
+        # 타임라인 조회
+        timeline_resp = client.get(f"/api/patients/{patient_id}/timeline")
+        assert timeline_resp.status_code == 200
+        data = timeline_resp.json()
+        assert data["patient_id"] == patient_id
+        assert len(data["timeline"]) >= 1
+        assert "rano_assessments" in data

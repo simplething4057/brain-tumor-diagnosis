@@ -97,3 +97,52 @@ export async function fetchSubjectModalities(subjectId) {
   const { data } = await api.get(`/subjects/${subjectId}/modalities`);
   return data; // { modalities: [...], file_exts: {...} }
 }
+
+// ── 신규 고급 분석 API ───────────────────────────────────────────────────────
+
+/**
+ * ClinicalTrials.gov 임상시험 조회
+ */
+export async function fetchClinicalTrials(recordId) {
+  const { data } = await api.get(`/trials/${recordId}`, { timeout: 20000 });
+  return data; // { prediction, trials: [...], total }
+}
+
+/**
+ * Radiogenomics 분자 마커 추정 (POST — 처음 요청 시 계산·저장)
+ */
+export async function fetchRadiogenomics(recordId) {
+  const { data } = await api.post(`/radiogenomics/${recordId}`, null, {
+    timeout: 15000,
+  });
+  return data; // { record_id, radiogenomics: {...} }
+}
+
+/**
+ * MDT 다학제 협진 보고서 생성 (POST — 처음 요청 시 LLM 호출)
+ */
+export async function generateMDTReport(recordId) {
+  const { data } = await api.post(`/mdt/${recordId}`, null, {
+    timeout: 10 * 60 * 1000, // 최대 10분 (5 LLM 호출)
+  });
+  return data; // { record_id, mdt_report, opinions }
+}
+
+/**
+ * 환자 케이스에 분석 결과 연결
+ */
+export async function setPatientInfo(recordId, { patientId, scanDate, scanLabel }) {
+  const params = { patient_id: patientId };
+  if (scanDate) params.scan_date = scanDate;
+  if (scanLabel) params.scan_label = scanLabel;
+  const { data } = await api.patch(`/history/${recordId}/patient`, null, { params });
+  return data;
+}
+
+/**
+ * 환자 종단 추적 타임라인 조회
+ */
+export async function fetchPatientTimeline(patientId) {
+  const { data } = await api.get(`/patients/${encodeURIComponent(patientId)}/timeline`);
+  return data; // { patient_id, timeline: [...], rano_assessments: [...] }
+}

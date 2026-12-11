@@ -22,6 +22,9 @@ from db.database import get_db
 from db import crud
 from pipeline.predict import run_prediction, run_prediction_hybrid, run_prediction_no_seg
 from rag.report_generator import generate_report
+from services.trial_matching import fetch_trials
+from services.radiogenomics import predict_radiogenomics
+from services.mdt_agents import run_mdt
 
 router = APIRouter(prefix="/api")
 
@@ -48,6 +51,24 @@ def _find_nii_file(directory: Path, name: str) -> Path | None:
         if p.exists():
             return p
     return None
+
+
+async def _save_upload(upload: "UploadFile", out_dir: Path, name: str) -> tuple[Path, str]:
+    """UploadFile 저장. DICOM zip이면 NIfTI로 자동 변환."""
+    filename = upload.filename or ""
+    if filename.lower().endswith(".zip"):
+        from utils.dicom_converter import dicom_zip_to_nifti
+        nii_path = await asyncio.to_thread(
+            dicom_zip_to_nifti, upload.file, out_dir, name
+        )
+        ext = ".nii.gz" if nii_path.name.endswith(".nii.gz") else ".nii"
+        return nii_path, ext
+    else:
+        ext = _get_nii_ext(filename)
+        out = out_dir / f"{name}{ext}"
+        with open(out, "wb") as f:
+            shutil.copyfileobj(upload.file, f)
+        return out, ext
 
 
 async def _run_job(job_id: str, subject_id: str, seg_path, mri_paths: dict):
@@ -121,25 +142,19 @@ async def predict(
     subj_dir = settings.upload_path / subject_id
     subj_dir.mkdir(parents=True, exist_ok=True)
 
-    # ── 파일 저장 ────────────────────────────────────────────────────────────
+    # ── 파일 저장 (NIfTI 직접 업로드 또는 DICOM zip 자동 변환) ──────────────
     seg_path = None
     file_exts: dict[str, str] = {}
 
     if seg is not None:
-        ext = _get_nii_ext(seg.filename or "")
-        seg_path = subj_dir / f"seg{ext}"
-        with open(seg_path, "wb") as f:
-            shutil.copyfileobj(seg.file, f)
+        seg_path, ext = await _save_upload(seg, subj_dir, "seg")
         file_exts["seg"] = ext
 
     mri_paths = {}
-    for name, upload in mri_uploads.items():
-        ext = _get_nii_ext(upload.filename or "")
-        out = subj_dir / f"{name}{ext}"
-        with open(out, "wb") as f:
-            shutil.copyfileobj(upload.file, f)
-        mri_paths[name] = out
-        file_exts[name] = ext
+    for mod_name, upload in mri_uploads.items():
+        nii_path, ext = await _save_upload(upload, subj_dir, mod_name)
+        mri_paths[mod_name] = nii_path
+        file_exts[mod_name] = ext
 
     # ── 백그라운드 예측 시작 ─────────────────────────────────────────────────
     job_id = subject_id
@@ -198,6 +213,7 @@ async def predict_status(job_id: str, db: AsyncSession = Depends(get_db)):
                         "MEN": record.men_prob,
                         "MET": record.met_prob,
                     },
+                    "features": record.features or {},
                     "mode": db_job.mode or "unknown",
                     "file_exts": db_job.file_exts or {},
                 }
@@ -215,6 +231,7 @@ async def predict_status(job_id: str, db: AsyncSession = Depends(get_db)):
                     "MEN": record.men_prob,
                     "MET": record.met_prob,
                 },
+                "features": record.features or {},
                 "mode": "unknown",
                 "file_exts": {},
             }
@@ -252,6 +269,7 @@ async def predict_status(job_id: str, db: AsyncSession = Depends(get_db)):
             "MEN": result["men_prob"],
             "MET": result["met_prob"],
         },
+        "features": result.get("features", {}),
         "mode": mode,
         "file_exts": file_exts,
     }
@@ -335,3 +353,197 @@ async def get_history_item(record_id: int, db: AsyncSession = Depends(get_db)):
     if not record:
         raise HTTPException(status_code=404, detail="기록 없음")
     return record.to_dict()
+
+
+# ─── Clinical Trial Matching ──────────────────────────────────────────────────
+
+@router.get("/trials/{record_id}")
+async def get_clinical_trials(record_id: int, db: AsyncSession = Depends(get_db)):
+    """종양 유형 기반 모집 중 임상시험 조회 (ClinicalTrials.gov API v2)"""
+    record = await crud.get_prediction_by_id(db, record_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="예측 기록 없음")
+
+    molecular = record.radiogenomics  # 선행 radiogenomics 결과 활용 (있으면)
+    molecular_markers: dict | None = None
+    if molecular and record.prediction == "GLI":
+        for est in molecular.get("molecular_estimates", []):
+            if "IDH" in est.get("marker", ""):
+                idh_val = est.get("prediction", "")
+                if "wild-type" in idh_val:
+                    molecular_markers = {"idh_status": "wild-type"}
+                elif "mutant" in idh_val:
+                    molecular_markers = {"idh_status": "mutant"}
+                break
+
+    trials = await fetch_trials(record.prediction, molecular_markers)
+    return {
+        "record_id": record_id,
+        "prediction": record.prediction,
+        "trials": trials,
+        "total": len(trials),
+    }
+
+
+# ─── Radiogenomics ───────────────────────────────────────────────────────────
+
+@router.post("/radiogenomics/{record_id}")
+async def create_radiogenomics(record_id: int, db: AsyncSession = Depends(get_db)):
+    """MRI 특징 → 분자 마커 추정 (IDH, MGMT, 등급)"""
+    record = await crud.get_prediction_by_id(db, record_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="예측 기록 없음")
+
+    if record.radiogenomics:
+        return {"record_id": record_id, "radiogenomics": record.radiogenomics}
+
+    if not record.features:
+        raise HTTPException(status_code=422, detail="특징 데이터 없음 (features가 비어 있음)")
+
+    result = predict_radiogenomics(record.prediction, record.features)
+    result_dict = result.to_dict()
+
+    await crud.update_record_fields(record_id, radiogenomics=result_dict)
+    return {"record_id": record_id, "radiogenomics": result_dict}
+
+
+# ─── Multi-Agent MDT ─────────────────────────────────────────────────────────
+
+@router.post("/mdt/{record_id}")
+async def create_mdt_report(record_id: int, db: AsyncSession = Depends(get_db)):
+    """다학제 협진(MDT) 멀티 에이전트 보고서 생성 (4 specialist + orchestrator)"""
+    record = await crud.get_prediction_by_id(db, record_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="예측 기록 없음")
+
+    if record.mdt_report:
+        return {"record_id": record_id, "mdt_report": record.mdt_report}
+
+    mdt_result = await run_mdt(
+        prediction=record.prediction,
+        confidence=record.confidence,
+        gli_prob=record.gli_prob,
+        men_prob=record.men_prob,
+        met_prob=record.met_prob,
+        features=record.features,
+        radiogenomics=record.radiogenomics,
+    )
+
+    await crud.update_record_fields(record_id, mdt_report=mdt_result["mdt_report"])
+    return {
+        "record_id": record_id,
+        "mdt_report": mdt_result["mdt_report"],
+        "opinions": mdt_result["opinions"],
+    }
+
+
+# ─── Longitudinal Tracking ───────────────────────────────────────────────────
+
+@router.patch("/history/{record_id}/patient")
+async def set_patient_info(
+    record_id: int,
+    patient_id: str,
+    scan_date: str | None = None,
+    scan_label: str | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """분석 결과를 환자 케이스에 연결 (patient_id, scan_date, scan_label 설정)"""
+    record = await crud.get_prediction_by_id(db, record_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="예측 기록 없음")
+
+    update_kwargs: dict = {"patient_id": patient_id}
+    if scan_label:
+        update_kwargs["scan_label"] = scan_label
+    if scan_date:
+        from datetime import datetime as dt
+        try:
+            parsed_date = dt.fromisoformat(scan_date)
+            update_kwargs["scan_date"] = parsed_date
+        except ValueError:
+            raise HTTPException(status_code=422, detail=f"scan_date 형식 오류: {scan_date} (ISO 형식 사용)")
+
+    updated = await crud.update_record_fields(record_id, **update_kwargs)
+    return updated.to_dict()
+
+
+@router.get("/patients/{patient_id}/timeline")
+async def get_patient_timeline(patient_id: str):
+    """환자의 모든 분석 결과를 시간 순으로 반환 + RANO 기준 반응도 계산"""
+    records = await crud.get_patient_timeline(patient_id)
+    if not records:
+        return {"patient_id": patient_id, "timeline": [], "rano_assessments": []}
+
+    timeline = []
+    for rec in records:
+        prefix = rec.prediction.lower()
+        feats = rec.features or {}
+        vol_ml = float(feats.get(f"{prefix}_total_volume_mm3", 0) or 0) / 1000
+        timeline.append({
+            "record_id": rec.id,
+            "subject_id": rec.subject_id,
+            "prediction": rec.prediction,
+            "confidence": rec.confidence,
+            "volume_ml": round(vol_ml, 3),
+            "features": feats,
+            "scan_date": rec.scan_date.isoformat() if rec.scan_date else None,
+            "scan_label": rec.scan_label or f"Scan #{len(timeline)+1}",
+            "created_at": rec.created_at.isoformat(),
+        })
+
+    # RANO 기준 반응도 계산 (기준선 대비)
+    rano_assessments = _compute_rano(timeline)
+
+    return {
+        "patient_id": patient_id,
+        "timeline": timeline,
+        "rano_assessments": rano_assessments,
+    }
+
+
+def _compute_rano(timeline: list[dict]) -> list[dict]:
+    """
+    부피 기반 RANO 적응 기준 계산
+    PR: ≥65% 감소 (≈ 50% 직경 감소)
+    PD: ≥95% 증가 (≈ 25% 직경 증가)
+    SD: PR과 PD 사이
+    CR: 부피 < 0.1 ml
+    """
+    if len(timeline) < 2:
+        return []
+
+    baseline_vol = timeline[0]["volume_ml"]
+    assessments = []
+
+    for i, entry in enumerate(timeline[1:], start=1):
+        vol = entry["volume_ml"]
+        if baseline_vol <= 0:
+            response = "CR" if vol < 0.1 else "PD"
+            change_pct = None
+        else:
+            change_pct = round((vol - baseline_vol) / baseline_vol * 100, 1)
+            if vol < 0.1:
+                response = "CR"
+            elif change_pct <= -65:
+                response = "PR"
+            elif change_pct >= 95:
+                response = "PD"
+            else:
+                response = "SD"
+
+        assessments.append({
+            "scan_index": i,
+            "scan_label": entry["scan_label"],
+            "volume_ml": vol,
+            "baseline_volume_ml": baseline_vol,
+            "change_pct": change_pct,
+            "rano_response": response,
+            "rano_desc": {
+                "CR": "완전 관해 (Complete Response)",
+                "PR": "부분 관해 (Partial Response)",
+                "SD": "안정 병변 (Stable Disease)",
+                "PD": "진행 병변 (Progressive Disease)",
+            }[response],
+        })
+
+    return assessments
