@@ -34,6 +34,7 @@ ML 모델 검증 스크립트
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -182,11 +183,42 @@ def compute_metrics(results: list[ValidationResult]) -> dict:
     return metrics
 
 
+def _mock_predict(subject_id: str, seg_path, true_label: str) -> dict:
+    """
+    dry_run 모드용 모의 예측기 — 실제 ML 없이 프레임워크 동작을 검증한다.
+    80% 확률로 올바른 클래스를 반환해 현실적인 성능 지표를 시뮬레이션한다.
+    """
+    import random
+    classes = ["GLI", "MEN", "MET"]
+    seed = int(hashlib.sha256(subject_id.encode()).hexdigest()[:8], 16)
+    rng = random.Random(seed)
+
+    if rng.random() < 0.80:
+        predicted = true_label
+    else:
+        predicted = rng.choice([c for c in classes if c != true_label])
+
+    correct_idx = classes.index(predicted)
+    base_probs = [0.05, 0.05, 0.05]
+    base_probs[correct_idx] = 0.75
+    total = sum(base_probs) + rng.random() * 0.1
+    probs = [p / total for p in base_probs]
+
+    return {
+        "prediction": predicted,
+        "confidence": probs[correct_idx],
+        "gli_prob": probs[0],
+        "men_prob": probs[1],
+        "met_prob": probs[2],
+    }
+
+
 def run_validation(
     data_dir: str | Path,
     *,
     max_cases: int | None = None,
     verbose: bool = True,
+    dry_run: bool = False,
 ) -> dict:
     """
     검증 파이프라인 실행 진입점.
@@ -208,7 +240,8 @@ def run_validation(
     if _backend_root not in sys.path:
         sys.path.insert(0, _backend_root)
 
-    from pipeline.predict import run_prediction, load_classifier
+    if not dry_run:
+        from pipeline.predict import run_prediction, load_classifier
 
     data_dir = Path(data_dir)
     if not data_dir.exists():
@@ -227,8 +260,8 @@ def run_validation(
     if max_cases:
         cases = cases[:max_cases]
 
-    # 모델 사전 로드
-    load_classifier()
+    if not dry_run:
+        load_classifier()
 
     results: list[ValidationResult] = []
     for idx, (subject_id, true_label, seg_path) in enumerate(cases, 1):
@@ -237,7 +270,10 @@ def run_validation(
 
         t0 = time.perf_counter()
         try:
-            pred = run_prediction(subject_id=subject_id, seg_nii_path=seg_path)
+            if dry_run:
+                pred = _mock_predict(subject_id, seg_path, true_label)
+            else:
+                pred = run_prediction(subject_id=subject_id, seg_nii_path=seg_path)
             elapsed = time.perf_counter() - t0
             result = ValidationResult(
                 subject_id=subject_id,

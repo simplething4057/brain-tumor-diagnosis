@@ -44,3 +44,11 @@ dicom2nifti>=2.3.3
 python-dotenv==1.0.1
 loguru==0.7.2
 pydantic-settings==2.2.1
+
+# JWT 인증
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+
+# Celery / Redis 작업 큐 (REDIS_URL 환경변수 설정 시 활성화)
+celery[redis]==5.4.0
+redis==5.0.6

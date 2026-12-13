@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import asyncio
+
 from loguru import logger
 from core.config import settings
 
@@ -283,35 +285,40 @@ async def run_mdt(
     round2: dict[str, str] = {}
     errors: dict[str, str] = {}
 
-    # ── Round 1: 독립적 1차 소견 ──────────────────────────────────────────────
-    logger.info("MDT Round 1 시작 — 4개 전문과 독립 소견")
-    for agent in AGENTS:
+    # ── Round 1: 독립적 1차 소견 (4개 전문과 동시 호출) ──────────────────────
+    logger.info("MDT Round 1 시작 — 4개 전문과 병렬 독립 소견")
+
+    async def _r1(agent: dict) -> tuple[str, str]:
         role = agent["role"]
         prompt = agent["task_template"].format(analysis_summary=analysis_summary)
+        logger.info(f"  Round1 호출: {agent['specialty']}")
         try:
-            logger.info(f"  Round1 호출: {agent['specialty']}")
-            text = await _call_llm(agent["system"], prompt)
-            round1[role] = text
+            return role, await _call_llm(agent["system"], prompt)
         except Exception as e:
             logger.error(f"  Round1 {agent['specialty']} 실패: {e}")
             errors[role] = str(e)
-            round1[role] = f"[{agent['specialty']} 1차 소견 생성 실패]"
+            return role, f"[{agent['specialty']} 1차 소견 생성 실패]"
 
-    # ── Round 2: 상호 검토 ────────────────────────────────────────────────────
-    logger.info("MDT Round 2 시작 — 상호 소견 검토")
+    r1_results = await asyncio.gather(*[_r1(a) for a in AGENTS])
+    round1 = dict(r1_results)
+
+    # ── Round 2: 상호 검토 (4개 전문과 동시 호출) ────────────────────────────
+    logger.info("MDT Round 2 시작 — 상호 소견 병렬 검토")
     all_round1_text = _build_round1_text(round1)
 
-    for agent in AGENTS:
+    async def _r2(agent: dict) -> tuple[str, str]:
         role = agent["role"]
         prompt = agent["round2_template"].format(all_round1_opinions=all_round1_text)
+        logger.info(f"  Round2 호출: {agent['specialty']}")
         try:
-            logger.info(f"  Round2 호출: {agent['specialty']}")
-            text = await _call_llm(agent["system"], prompt)
-            round2[role] = text
+            return role, await _call_llm(agent["system"], prompt)
         except Exception as e:
             logger.error(f"  Round2 {agent['specialty']} 실패: {e}")
             errors.setdefault(f"{role}_r2", str(e))
-            round2[role] = f"[{agent['specialty']} 2차 토론 생성 실패]"
+            return role, f"[{agent['specialty']} 2차 토론 생성 실패]"
+
+    r2_results = await asyncio.gather(*[_r2(a) for a in AGENTS])
+    round2 = dict(r2_results)
 
     # ── Synthesis: 2라운드 종합 ───────────────────────────────────────────────
     logger.info("MDT 최종 종합 보고서 생성")

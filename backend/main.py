@@ -9,6 +9,7 @@ from db.database import init_db
 from db.migrate_add_columns import run_migrations
 from api.routes import router
 from api.rag_routes import router as rag_router
+from api.auth_routes import router as auth_router
 
 
 @asynccontextmanager
@@ -36,6 +37,7 @@ app.add_middleware(
 
 app.include_router(router)
 app.include_router(rag_router)
+app.include_router(auth_router)
 
 
 @app.get("/health")

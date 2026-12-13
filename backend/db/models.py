@@ -1,7 +1,21 @@
 from datetime import datetime, timezone
-from sqlalchemy import String, Float, DateTime, Text, JSON, Integer, Index
+from sqlalchemy import String, Float, DateTime, Text, JSON, Integer, Boolean, Index
 from sqlalchemy.orm import Mapped, mapped_column
 from db.database import Base
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    email: Mapped[str] = mapped_column(String(200), unique=True, index=True)
+    hashed_password: Mapped[str] = mapped_column(String(200))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    role: Mapped[str] = mapped_column(String(20), default="user")  # user | admin
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc)
+    )
 
 
 class PredictionRecord(Base):

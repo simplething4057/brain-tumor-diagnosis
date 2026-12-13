@@ -1,4 +1,16 @@
 services:
+  redis:
+    image: redis:7-alpine
+    container_name: brain_tumor_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
   db:
     image: postgres:15-alpine
     container_name: brain_tumor_db
@@ -27,6 +39,7 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-btuser}:${POSTGRES_PASSWORD:-btpass}@db:5432/${POSTGRES_DB:-brain_tumor}
+      REDIS_URL: redis://redis:6379/0
     volumes:
       - ./backend:/app
       - ./ml_pipeline:/ml_pipeline:ro
@@ -38,6 +51,30 @@ services:
       - "8000:8000"
     depends_on:
       db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  celery_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: brain_tumor_celery
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-btuser}:${POSTGRES_PASSWORD:-btpass}@db:5432/${POSTGRES_DB:-brain_tumor}
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - ./backend:/app
+      - ./ml_pipeline:/ml_pipeline:ro
+      - upload_data:/app/uploads
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: celery -A tasks.celery_app:celery_app worker --loglevel=info --concurrency=1
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
 volumes:
