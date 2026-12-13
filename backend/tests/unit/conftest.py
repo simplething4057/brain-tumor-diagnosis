@@ -35,22 +35,14 @@ if "chromadb" not in sys.modules:
     sys.modules["chromadb.config"] = MagicMock()
 
 # ── 3. anthropic / groq / sentence_transformers / multipart 모의 ─────────────
-for _mod_name in ("anthropic", "groq", "httpx", "sentence_transformers"):
+# httpx는 starlette.testclient.TestClient가 직접 사용하는 패키지이므로
+# 전역 mock에서 제외. trial_matching 등 개별 테스트에서 직접 patch한다.
+for _mod_name in ("anthropic", "groq", "sentence_transformers"):
     sys.modules.setdefault(_mod_name, MagicMock())
 
-# FastAPI는 UploadFile 라우트 등록 시 python-multipart 여부를 확인합니다.
-# 가짜 버전을 주입해 RuntimeError를 방지합니다.
-_mp_ver_mod = types.ModuleType("python_multipart")
-_mp_ver_mod.__version__ = "0.0.20"
-sys.modules.setdefault("python_multipart", _mp_ver_mod)
-
-_mp_mod = types.ModuleType("multipart")
-_mp_mod.__version__ = "0.0.20"
-_mp_inner = types.ModuleType("multipart.multipart")
-_mp_inner.parse_options_header = MagicMock(return_value=(b"", {}))
-_mp_mod.multipart = _mp_inner
-sys.modules.setdefault("multipart", _mp_mod)
-sys.modules.setdefault("multipart.multipart", _mp_inner)
+# python-multipart는 venv에 설치된 실제 패키지(0.0.9)를 그대로 사용합니다.
+# 과거에는 가짜 모듈을 주입했으나, 그로 인해 starlette의 multipart 파싱이
+# 깨져 TestClient 파일 업로드가 422를 반환하는 문제가 있었습니다.
 
 # ── 4. SQLAlchemy create_engine을 SQLite in-memory로 대체 ────────────────────
 # db.database가 모듈 레벨에서 `create_engine(postgres_url)` 을 호출하는 것을

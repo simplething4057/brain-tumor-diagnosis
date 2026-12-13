@@ -90,7 +90,7 @@
 |------|-----------|------|
 | **라디오제노믹스** | `GET /api/radiogenomics/{id}` | 영상 특징(ET비율·부종·병변 수)에서 IDH 변이·MGMT 메틸화 등 분자 마커 추정 |
 | **임상시험 매칭** | `GET /api/trials/{id}` | ClinicalTrials.gov API로 종양 타입·예측 결과에 맞는 임상시험 목록 반환 |
-| **MDT 보고서** | `GET /api/mdt/{id}` | 신경외과·신경종양학·방사선과·병리과 관점의 다학제 협진 보고서 LLM 생성 |
+| **MDT 보고서** | `GET /api/mdt/{id}` | **2라운드 토론 프로토콜**: Round1(4개 전문과 독립 소견) → Round2(상호 검토·반론) → 종합 치료 계획 |
 | **종단 추적** | `PATCH /api/history/{id}/patient` + `GET /api/patients/{pid}/timeline` | 환자 ID·스캔 날짜·라벨 등록 → RANO 기준 반응 평가 타임라인 |
 
 ---
@@ -153,7 +153,7 @@
 | 기술 | 역할 | 설명 |
 |------|------|------|
 | **Docker Compose** | 컨테이너화 | 백엔드 + PostgreSQL 단일 명령 실행. BraTS Docker 소켓 마운트 포함 |
-| **pytest** | 테스트 | 단위 73개 + 통합 19개 = 92 passed, 2 skipped |
+| **pytest** | 테스트 | 단위 101개 + 통합 19개 = 120 passed, 2 skipped (신규: MDT v2 12개 + 검증 모듈 16개) |
 
 ---
 
@@ -197,6 +197,22 @@ Python 3.12 호환성(`asyncio.get_event_loop()` → `get_running_loop()` 7곳),
 - **RANO 종단 추적**: 환자 ID·스캔 날짜·라벨을 등록해 동일 환자의 시계열 예측 타임라인 조회. 종양 반응(CR/PR/SD/PD) 자동 판정.
 
 DB 컬럼 5개(`mdt_report`, `radiogenomics`, `patient_id`, `scan_date`, `scan_label`) 추가와 함께 `migrate_add_columns.py`를 `run_migrations()` 함수로 리팩터링하여 `lifespan`에서 서버 시작 시 자동 실행되도록 구현. 신규 컬럼이 없으면 추가, 이미 있으면 건너뜀.
+
+### Phase 9 — MDT 2라운드 토론 & ML 검증 프레임워크
+
+**MDT 에이전트 2라운드 토론 프로토콜**: 기존 순차 소견 생성 방식을 실제 MDT 회의 구조로 개선.
+
+- **Round 1**: 4개 전문과(신경방사선과·신경외과·방사선종양학과·신경종양내과)가 AI 분석 결과만 보고 독립적으로 1차 소견 작성
+- **Round 2**: 각 전문의가 나머지 3명의 Round 1 소견을 검토하고 동의·반론·보완 의견 추가 (`round2_template` 필드 신설)
+- **종합**: MDT 코디네이터가 두 라운드 전체를 반영해 최종 치료 계획 작성
+- LLM 호출 횟수: 기존 5회(4+1) → 9회(4+4+1). 이견 발생 시 종합 단계에 반영됨.
+- 하위 호환: `opinions` 키 유지(Round 1 소견 == 기존 형식), `round1_opinions`·`round2_opinions` 키 추가
+
+**ML 모델 검증 프레임워크** (`validation/`):
+
+- `validate_model.py`: 라벨된 NIfTI 디렉토리 → Accuracy·Macro F1·ROC-AUC·혼동 행렬 측정. GLI/MEN/MET 서브폴더 방식과 `manifest.csv` 방식 모두 지원.
+- `kaggle_data.py`: Kaggle API로 BraTS 2024 경쟁 데이터 자동 다운로드. `--guide` 옵션으로 수동 준비 가이드 출력.
+- 신규 단위 테스트 28개 추가: MDT v2 구조 12개 + 검증 모듈 16개
 
 ---
 
@@ -422,8 +438,57 @@ npm run dev
 ```powershell
 cd backend
 pytest tests/ -v
-# 92 passed, 2 skipped (BraTS Docker 미설치 환경 skip)
+# 120 passed, 2 skipped (BraTS Docker 미설치 환경 skip)
 ```
+
+### 5. ML 모델 검증 (선택)
+
+Random Forest 분류기의 정량적 성능을 BraTS 데이터로 측정합니다.
+
+**Kaggle API로 데이터 준비 (최초 1회):**
+
+```powershell
+pip install kaggle
+# ~/.kaggle/kaggle.json 에 Kaggle API 토큰 저장 후:
+cd backend
+python validation/kaggle_data.py --task all --dest ./validation_data --max_per_class 20
+```
+
+> BraTS 2024 경쟁 데이터는 사전 동의 필요: [kaggle.com/competitions/brats-2024-seg-gli](https://www.kaggle.com/competitions/brats-2024-seg-gli)
+
+**이미 BraTS 데이터를 보유한 경우 — 디렉토리 구조만 맞추면 바로 실행:**
+
+```
+validation_data/
+├── GLI/subject_001/subject_001-seg.nii.gz
+├── MEN/subject_001/subject_001-seg.nii.gz
+└── MET/subject_001/subject_001-seg.nii.gz
+```
+
+**검증 실행:**
+
+```powershell
+python validation/validate_model.py --data_dir ./validation_data --output metrics.json --csv results.csv
+```
+
+출력 예시:
+```
+=======================================================
+  ML 모델 검증 결과 (n=60)
+=======================================================
+  Accuracy           : 87.5%
+  Macro Precision    : 88.3%
+  Macro Recall       : 87.1%
+  Macro F1           : 87.7%
+  ROC-AUC (macro OvR): 0.9412
+=======================================================
+  클래스별 성능:
+    GLI: P=92%  R=88%  F1=90%  (n=20)
+    MEN: P=85%  R=83%  F1=84%  (n=20)
+    MET: P=89%  R=91%  F1=90%  (n=20)
+```
+
+> 위 수치는 예시입니다. 실제 성능은 보유 데이터셋에 따라 달라집니다.
 
 ---
 
@@ -450,10 +515,13 @@ brain-tumor-diagnosis/
 │   ├── services/
 │   │   ├── radiogenomics.py       # 영상 특징 → 분자 마커 추정
 │   │   ├── trial_matching.py      # ClinicalTrials.gov API 매칭
-│   │   ├── mdt.py                 # 다학제 협진 보고서 LLM 생성
+│   │   ├── mdt_agents.py          # MDT 2라운드 토론 프로토콜 (Round1→Round2→종합)
 │   │   └── longitudinal.py        # RANO 종단 추적 타임라인
+│   ├── validation/
+│   │   ├── validate_model.py      # RF 모델 검증 (Accuracy·F1·AUC·혼동행렬)
+│   │   └── kaggle_data.py         # Kaggle BraTS 데이터 다운로드 헬퍼
 │   ├── tests/
-│   │   ├── unit/                  # 73개 단위 테스트
+│   │   ├── unit/                  # 101개 단위 테스트 (MDT v2·검증 모듈 포함)
 │   │   └── integration/           # 19개 통합 테스트
 │   └── main.py                    # FastAPI 앱·CORS·lifespan (auto-migration 포함)
 ├── frontend/src/
