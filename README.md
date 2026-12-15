@@ -90,7 +90,7 @@
 |------|-----------|------|
 | **라디오제노믹스** | `GET /api/radiogenomics/{id}` | 영상 특징(ET비율·부종·병변 수)에서 IDH 변이·MGMT 메틸화 등 분자 마커 추정 |
 | **임상시험 매칭** | `GET /api/trials/{id}` | ClinicalTrials.gov API로 종양 타입·예측 결과에 맞는 임상시험 목록 반환 |
-| **MDT 보고서** | `GET /api/mdt/{id}` | **2라운드 토론 프로토콜**: Round1(4개 전문과 독립 소견) → Round2(상호 검토·반론) → 종합 치료 계획 |
+| **MDT 보고서** | `POST /api/mdt/{id}` | **2라운드 토론 프로토콜**: Round1(4개 전문과 독립 소견) → Round2(상호 검토·반론) → 종합 치료 계획 |
 | **종단 추적** | `PATCH /api/history/{id}/patient` + `GET /api/patients/{pid}/timeline` | 환자 ID·스캔 날짜·라벨 등록 → RANO 기준 반응 평가 타임라인 |
 
 ---
@@ -136,7 +136,7 @@
 | 값 | LLM | 비고 |
 |----|-----|------|
 | `claude` | Claude Haiku (claude-haiku-4-5) | 고품질 한국어, 추천 |
-| `groq` | Groq llama-3.3-70b-versatile | 클라우드 고속 처리 |
+| `groq` | Groq llama3-70b-8192 | 클라우드 고속 처리 |
 | `ollama` | Ollama Llama3:8b (기본값) | 로컬 환경, 오프라인 가능 |
 
 ### 프론트엔드
@@ -152,7 +152,8 @@
 
 | 기술 | 역할 | 설명 |
 |------|------|------|
-| **Docker Compose** | 컨테이너화 | 백엔드 + PostgreSQL 단일 명령 실행. BraTS Docker 소켓 마운트 포함 |
+| **Docker Compose** | 컨테이너화 | 백엔드 + PostgreSQL + Celery Worker + Redis 단일 명령 실행. BraTS Docker 소켓 마운트 포함 |
+| **Celery + Redis** | 비동기 태스크 큐 | Celery Worker(concurrency=1)로 무거운 ML 태스크 큐잉. Redis를 브로커·결과 저장소로 사용 |
 | **pytest** | 테스트 | 단위 101개 + 통합 19개 = 120 passed, 2 skipped (신규: MDT v2 12개 + 검증 모듈 16개) |
 
 ---
@@ -193,7 +194,7 @@ Python 3.12 호환성(`asyncio.get_event_loop()` → `get_running_loop()` 7곳),
 
 - **라디오제노믹스**: 영상 특징(ET비율·부종·병변 수)에서 IDH·MGMT·1p19q 등 분자 마커 추정. 근거 기반 신뢰도 스코어 산출.
 - **임상시험 매칭**: ClinicalTrials.gov API(v2)를 종양 타입·예측 결과로 쿼리. 적격 기준·연구 단계·모집 상태 반환.
-- **MDT 보고서**: 신경외과·신경종양학·방사선과·병리과 4개 관점의 다학제 협진 보고서를 LLM으로 생성. 치료 권고·추적 계획 포함.
+- **MDT 보고서**: 신경방사선과·신경외과·방사선종양학과·신경종양내과 4개 관점의 다학제 협진 보고서를 LLM으로 생성. 치료 권고·추적 계획 포함.
 - **RANO 종단 추적**: 환자 ID·스캔 날짜·라벨을 등록해 동일 환자의 시계열 예측 타임라인 조회. 종양 반응(CR/PR/SD/PD) 자동 판정.
 
 DB 컬럼 5개(`mdt_report`, `radiogenomics`, `patient_id`, `scan_date`, `scan_label`) 추가와 함께 `migrate_add_columns.py`를 `run_migrations()` 함수로 리팩터링하여 `lifespan`에서 서버 시작 시 자동 실행되도록 구현. 신규 컬럼이 없으면 추가, 이미 있으면 건너뜀.
@@ -557,7 +558,7 @@ brain-tumor-diagnosis/
 | 항목 | 현재 상태 | 프로덕션 권장 사항 |
 |------|----------|-----------------|
 | **Docker 소켓 마운트** | `/var/run/docker.sock` 마운트 중 | Kubernetes Job 또는 Celery + Redis 큐로 대체 |
-| **API 인증** | 없음 (전체 오픈) | JWT 미들웨어 또는 nginx 역방향 프록시 |
+| **API 인증** | JWT 구현됨 (`/auth/register` · `/auth/login` · `/auth/me`) — 단, 예측·MDT 등 주요 엔드포인트는 현재 인증 미적용 | 모든 엔드포인트에 `Depends(get_current_user)` 적용 또는 nginx 역방향 프록시 |
 | **CORS** | 기본값 `*` | `.env`에서 프론트 도메인으로 명시적 제한 |
 | **파일 저장** | 로컬 `/app/uploads` | S3 등 오브젝트 스토리지 이전 권장 |
 
