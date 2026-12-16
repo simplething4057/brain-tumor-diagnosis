@@ -107,9 +107,9 @@
 
 ---
 
-## 창의적 UX 기능
+## UX 기능
 
-MDT 패널을 중심으로 4가지 창의적 UX 기능이 추가되었습니다.
+MDT 패널을 중심으로 4가지 UX 기능이 추가되었습니다.
 
 ### 1. 세그멘테이션 오버레이 불투명도 슬라이더
 
@@ -273,9 +273,9 @@ DB 컬럼 5개(`mdt_report`, `radiogenomics`, `patient_id`, `scan_date`, `scan_l
 - `kaggle_data.py`: Kaggle API로 BraTS 2024 경쟁 데이터 자동 다운로드. `--guide` 옵션으로 수동 준비 가이드 출력.
 - 신규 단위 테스트 28개 추가: MDT v2 구조 12개 + 검증 모듈 16개
 
-### Phase 10 — 창의적 UX 기능 & 테스트 완성
+### Phase 10 — UX 기능 & 테스트 완성
 
-**4가지 창의적 UX 기능** 구현 (NiiVue 오버레이 슬라이더 · SSE 스트리밍 · What-if 채팅 · 환자 설명 모드).
+**4가지 UX 기능** 구현 (NiiVue 오버레이 슬라이더 · SSE 스트리밍 · What-if 채팅 · 환자 설명 모드).
 
 **세그멘테이션 오버레이 불투명도 슬라이더**: NiiVue `volume.opacity` + `updateGLVolume()` API를 직접 조작해 리로드 없이 슬라이더 실시간 반영. SEG ON 상태에서만 슬라이더 표시.
 
