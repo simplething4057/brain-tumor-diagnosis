@@ -6,6 +6,12 @@ MDT 패널은 **실시간 스트리밍 UX**를 갖추고 있어 RAG 조회 → R
 
 ---
 
+## 시연 영상
+
+[![Brain Tumor Diagnosis System 시연](https://img.youtube.com/vi/F76tPz2htGA/maxresdefault.jpg)](https://youtu.be/F76tPz2htGA)
+
+---
+
 ## 목차
 
 1. [시스템 아키텍처](#시스템-아키텍처)
