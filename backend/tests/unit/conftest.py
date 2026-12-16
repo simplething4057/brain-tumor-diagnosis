@@ -60,3 +60,19 @@ def _patched_create_engine(url, **kwargs):
     return _orig_create_engine(url, **kwargs)
 
 _sa.create_engine = _patched_create_engine
+
+# ── 5. services.mdt_agents 의 vector_store 인스턴스 모의 ───────────────────────
+# RAG VectorStore 인스턴스(services.mdt_agents.vector_store)가 chromadb MagicMock을
+# 감싸고 있으므로, 세션 범위로 패치하여 test_rag_documents.py 등 RAG 직접 테스트에는
+# 영향을 주지 않고 mdt_agents 테스트만 격리합니다.
+_vs_mock = MagicMock()
+_vs_mock.query_specialty.return_value = "RAG 컨텍스트 없음 (테스트 환경)"
+_vs_mock.query.return_value = "RAG 컨텍스트 없음 (테스트 환경)"
+
+from unittest.mock import patch as _patch
+# services.mdt_agents 모듈이 임포트되어 있으면 거기 있는 vector_store 인스턴스만 교체
+try:
+    _vs_patcher = _patch("services.mdt_agents.vector_store", _vs_mock)
+    _vs_patcher.start()
+except Exception:
+    pass  # 임포트 실패 시 무시 (다른 테스트에서 직접 patch)

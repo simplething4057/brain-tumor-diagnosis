@@ -1,18 +1,33 @@
-import { useState } from "react";
-import { generateMDTReport } from "../utils/api";
+import { useState, useRef } from "react";
+import { openMDTStream, chatWithMDT, getPatientReport } from "../utils/api";
+import { printFullMDTReport, printSpecialtyReport } from "../utils/pdfExport";
+
+/** LLM 응답에서 마크다운 기호 제거 */
+function stripMarkdown(text) {
+  if (!text) return text;
+  return text
+    .replace(/^#{1,6}\s*/gm, "")           // ## 헤더
+    .replace(/\*\*([^*\n]+)\*\*/g, "$1")   // **굵게**
+    .replace(/\*([^*\n]+)\*/g, "$1")       // *기울임*
+    .replace(/^---+\s*$/gm, "")            // --- 구분선
+    .replace(/^--+\s*$/gm, "")             // -- 구분선
+    .replace(/`([^`]+)`/g, "$1")           // `코드`
+    .replace(/\n{3,}/g, "\n\n")            // 연속 빈줄 정리
+    .trim();
+}
 
 const SPECIALTY_ICONS = {
-  radiology: "🔬",
-  neurosurgery: "⚕️",
+  radiology:          "🔬",
+  neurosurgery:       "⚕️",
   radiation_oncology: "☢️",
-  neuro_oncology: "💊",
+  neuro_oncology:     "💊",
 };
 
 const SPECIALTY_LABELS = {
-  radiology: "신경방사선과",
-  neurosurgery: "신경외과",
+  radiology:          "신경방사선과",
+  neurosurgery:       "신경외과",
   radiation_oncology: "방사선종양학과",
-  neuro_oncology: "신경종양내과",
+  neuro_oncology:     "신경종양내과",
 };
 
 const SPECIALTY_COLORS = {
@@ -22,30 +37,64 @@ const SPECIALTY_COLORS = {
   neuro_oncology:     "text-pink-400 border-pink-700/50 bg-pink-900/10",
 };
 
-function OpinionCard({ role, text }) {
+const ROLE_ORDER = ["radiology", "neurosurgery", "radiation_oncology", "neuro_oncology"];
+
+const PHASE_LABELS = {
+  rag:       "RAG 가이드라인 조회 중...",
+  round1:    "Round 1: 1차 소견 생성 중...",
+  round2:    "Round 2: 상호 검토 중...",
+  synthesis: "최종 종합 치료 계획 작성 중...",
+};
+
+/** 작은 PDF 출력 버튼 */
+function PdfButton({ onClick, label = "PDF" }) {
+  return (
+    <button
+      onClick={(e) => { e.stopPropagation(); onClick(); }}
+      title={`${label} 출력`}
+      className="ml-auto flex-shrink-0 flex items-center gap-0.5 px-1.5 py-0.5
+                 rounded text-[9px] font-medium border
+                 border-gray-600/60 text-gray-400 hover:border-gray-400 hover:text-gray-200
+                 transition-colors bg-transparent"
+    >
+      📄 PDF
+    </button>
+  );
+}
+
+function OpinionCard({ role, text, mdtReport, subjectId, animating }) {
   const [open, setOpen] = useState(false);
-  const icon = SPECIALTY_ICONS[role] ?? "👨‍⚕️";
-  const label = SPECIALTY_LABELS[role] ?? role;
+  const icon     = SPECIALTY_ICONS[role]  ?? "👨‍⚕️";
+  const label    = SPECIALTY_LABELS[role] ?? role;
   const colorCls = SPECIALTY_COLORS[role] ?? "text-gray-400 border-gray-700 bg-gray-800/30";
-  const preview = text.slice(0, 90) + (text.length > 90 ? "..." : "");
+  const preview  = text.slice(0, 90) + (text.length > 90 ? "..." : "");
 
   return (
-    <div className={`rounded border ${colorCls} p-2.5`}>
-      <button
-        onClick={() => setOpen((o) => !o)}
-        className="w-full text-left"
-      >
-        <div className="flex items-center justify-between">
+    <div
+      className={`rounded border ${colorCls} p-2.5 transition-all duration-500 ${
+        animating ? "opacity-0 translate-y-1" : "opacity-100 translate-y-0"
+      }`}
+    >
+      <button onClick={() => setOpen((o) => !o)} className="w-full text-left">
+        <div className="flex items-center gap-1.5">
           <span className="text-xs font-medium">{icon} {label}</span>
-          <span className="text-[10px] text-gray-500">{open ? "▲" : "▼"}</span>
+          <span className="text-[10px] text-gray-500 ml-auto">{open ? "▲" : "▼"}</span>
         </div>
         {!open && (
           <p className="text-[10px] text-gray-500 mt-0.5 leading-snug">{preview}</p>
         )}
       </button>
       {open && (
-        <div className="mt-2 border-t border-current/20 pt-2">
+        <div className="mt-2 border-t border-current/20 pt-2 space-y-2">
           <p className="text-xs text-gray-300 leading-relaxed whitespace-pre-wrap">{text}</p>
+          {mdtReport && (
+            <div className="flex justify-end">
+              <PdfButton
+                onClick={() => printSpecialtyReport(role, text, mdtReport, subjectId)}
+                label={`${label} 소견`}
+              />
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -60,7 +109,7 @@ function SynthesisSection({ text }) {
       <p className="text-[10px] text-indigo-400 uppercase tracking-wider font-bold">다학제 협진 종합</p>
       <div className="text-xs text-gray-300 leading-relaxed space-y-1">
         {lines.map((line, i) => {
-          const bold = line.startsWith("**") || line.startsWith("##");
+          const bold    = line.startsWith("**") || line.startsWith("##");
           const cleaned = line.replace(/^#{1,3}\s+/, "").replace(/\*\*(.*?)\*\*/g, "$1");
           return bold
             ? <p key={i} className="font-semibold text-indigo-200">{cleaned}</p>
@@ -71,39 +120,266 @@ function SynthesisSection({ text }) {
   );
 }
 
-export default function MDTPanel({ recordId }) {
-  const [opinions, setOpinions] = useState(null);
-  const [synthesis, setSynthesis] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
-  const [open, setOpen] = useState(false);
+/** 스트리밍 중 단계 표시 바 */
+function PhaseBar({ phase }) {
+  const phases = ["rag", "round1", "round2", "synthesis"];
+  const idx    = phases.indexOf(phase);
+  return (
+    <div className="flex items-center gap-1.5 py-1.5 px-1">
+      {phases.map((p, i) => (
+        <div key={p} className="flex items-center gap-1">
+          <div
+            className={`w-1.5 h-1.5 rounded-full transition-colors duration-300 ${
+              i < idx  ? "bg-indigo-500" :
+              i === idx ? "bg-indigo-300 animate-pulse" :
+              "bg-gray-700"
+            }`}
+          />
+          {i < phases.length - 1 && (
+            <div className={`w-4 h-px ${i < idx ? "bg-indigo-600" : "bg-gray-700"}`} />
+          )}
+        </div>
+      ))}
+      <span className="text-[10px] text-indigo-400 ml-1">
+        {PHASE_LABELS[phase] ?? "처리 중..."}
+      </span>
+    </div>
+  );
+}
 
-  const handleGenerate = async () => {
-    if (opinions) { setOpen((o) => !o); return; }
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await generateMDTReport(recordId);
-      setOpinions(res.opinions || {});
-      // synthesis를 mdt_report에서 추출
-      const full = res.mdt_report || "";
-      const synthMatch = full.match(/## \[다학제 협진 종합\]\n([\s\S]*?)(?:---|$)/);
-      setSynthesis(synthMatch ? synthMatch[1].trim() : full.slice(-800));
-      setOpen(true);
-    } catch (e) {
-      setError("MDT 보고서 생성 실패: " + e.message);
-    } finally {
-      setLoading(false);
+/** 환자 설명 모드 섹션 */
+function PatientModeSection({ recordId, mdtDone }) {
+  const [on,      setOn]      = useState(false);
+  const [report,  setReport]  = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error,   setError]   = useState(null);
+
+  const toggle = async () => {
+    if (!mdtDone) return;
+    const next = !on;
+    setOn(next);
+    if (next && !report && !loading) {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await getPatientReport(recordId);
+        setReport(res.patient_report);
+      } catch (e) {
+        setError("환자 설명 생성 실패: " + (e.response?.data?.detail || e.message));
+        setOn(false);
+      } finally {
+        setLoading(false);
+      }
     }
   };
 
-  const roleOrder = ["radiology", "neurosurgery", "radiation_oncology", "neuro_oncology"];
+  if (!mdtDone) return null;
 
   return (
-    <div className="rounded-lg border border-indigo-800/60 bg-indigo-900/10">
+    <div className="rounded border border-teal-700/50 bg-teal-900/10">
+      <button
+        onClick={toggle}
+        disabled={loading}
+        className="w-full flex items-center gap-2 px-3 py-2 text-left"
+      >
+        <span className="text-teal-400 text-sm">👤</span>
+        <span className="text-xs font-medium text-teal-300">환자/보호자 설명 모드</span>
+        {loading && (
+          <span className="w-3 h-3 border-2 border-teal-400 border-t-transparent rounded-full animate-spin ml-1" />
+        )}
+        {!loading && report && (
+          <span className="text-[10px] text-gray-500 ml-auto">{on ? "▲" : "▼"}</span>
+        )}
+        {!loading && !report && (
+          <span className="text-[10px] text-gray-500 ml-auto">AI 평이한 번역</span>
+        )}
+      </button>
+
+      {error && <p className="px-3 pb-2 text-xs text-red-400">{error}</p>}
+
+      {on && report && (
+        <div className="px-3 pb-3 border-t border-teal-800/40 pt-2">
+          <p className="text-xs text-teal-100 leading-relaxed whitespace-pre-wrap">{stripMarkdown(report)}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** What-if 가상 시나리오 채팅 */
+function WhatIfChat({ recordId, mdtDone }) {
+  const [messages, setMessages] = useState([]);
+  const [input,    setInput]    = useState("");
+  const [loading,  setLoading]  = useState(false);
+  const bottomRef = useRef(null);
+
+  if (!mdtDone) return null;
+
+  const send = async () => {
+    const q = input.trim();
+    if (!q || loading) return;
+    setInput("");
+    setMessages((m) => [...m, { role: "user", text: q }]);
+    setLoading(true);
+    try {
+      const res = await chatWithMDT(recordId, q);
+      setMessages((m) => [...m, { role: "assistant", text: res.answer }]);
+    } catch (e) {
+      setMessages((m) => [
+        ...m,
+        { role: "error", text: "응답 오류: " + (e.response?.data?.detail || e.message) },
+      ]);
+    } finally {
+      setLoading(false);
+      setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
+    }
+  };
+
+  return (
+    <div className="rounded border border-violet-700/50 bg-violet-900/10">
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-violet-800/40">
+        <span className="text-violet-400 text-sm">💬</span>
+        <span className="text-xs font-medium text-violet-300">가상 시나리오 채팅 (What-if)</span>
+        <span className="text-[10px] text-gray-500 ml-auto">MDT 컨텍스트 유지</span>
+      </div>
+
+      {messages.length > 0 && (
+        <div className="max-h-48 overflow-y-auto px-3 py-2 space-y-2">
+          {messages.map((m, i) => (
+            <div key={i} className={`text-xs leading-relaxed ${
+              m.role === "user"      ? "text-violet-200 font-medium" :
+              m.role === "assistant" ? "text-gray-300" :
+              "text-red-400"
+            }`}>
+              {m.role === "user" && <span className="text-[10px] text-violet-500 mr-1">Q.</span>}
+              {m.role === "assistant" && <span className="text-[10px] text-gray-500 mr-1">A.</span>}
+              <span className="whitespace-pre-wrap">{m.role === "assistant" ? stripMarkdown(m.text) : m.text}</span>
+            </div>
+          ))}
+          {loading && (
+            <div className="flex items-center gap-1.5 text-[10px] text-gray-500">
+              <span className="w-2.5 h-2.5 border border-violet-400 border-t-transparent rounded-full animate-spin" />
+              AI 응답 중...
+            </div>
+          )}
+          <div ref={bottomRef} />
+        </div>
+      )}
+
+      <div className="flex gap-2 px-3 py-2 border-t border-violet-800/40">
+        <input
+          type="text"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && send()}
+          placeholder="예: 항암 치료를 먼저 한다면? 수술 위험도는?"
+          className="flex-1 bg-gray-900 border border-gray-700 rounded px-2.5 py-1.5
+                     text-xs text-gray-200 placeholder-gray-600
+                     focus:outline-none focus:border-violet-500 transition-colors"
+        />
+        <button
+          onClick={send}
+          disabled={!input.trim() || loading}
+          className="px-2.5 py-1.5 rounded bg-violet-700 hover:bg-violet-600
+                     disabled:opacity-40 disabled:cursor-not-allowed
+                     text-white text-xs font-medium transition-colors"
+        >
+          전송
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export default function MDTPanel({ recordId, subjectId }) {
+  const [opinions,  setOpinions]  = useState(null); // { role: text }
+  const [synthesis, setSynthesis] = useState(null);
+  const [mdtReport, setMdtReport] = useState("");
+  const [loading,   setLoading]   = useState(false);
+  const [error,     setError]     = useState(null);
+  const [open,      setOpen]      = useState(false);
+
+  // 스트리밍 전용 state
+  const [streamPhase,    setStreamPhase]    = useState(null);
+  const [appearedRoles,  setAppearedRoles]  = useState(new Set());
+  const [streamOpinions, setStreamOpinions] = useState({});
+
+  const esSrc = useRef(null);
+  const isDone = Boolean(mdtReport);
+
+  const extractSynthesis = (full) => {
+    const idx = full.indexOf("## ✅ 최종 종합 치료 계획");
+    if (idx !== -1) {
+      const afterHeader  = full.indexOf("\n", idx) + 1;
+      const disclaimerIdx = full.indexOf("\n\n---\n⚠️", afterHeader);
+      return full.slice(afterHeader, disclaimerIdx !== -1 ? disclaimerIdx : undefined).trim();
+    }
+    return full.slice(-800);
+  };
+
+  const handleGenerate = () => {
+    if (opinions) { setOpen((o) => !o); return; }
+    if (loading)  return;
+
+    setLoading(true);
+    setError(null);
+    setStreamPhase(null);
+    setStreamOpinions({});
+    setAppearedRoles(new Set());
+
+    const es = openMDTStream(recordId);
+    esSrc.current = es;
+
+    es.onmessage = (e) => {
+      const event = JSON.parse(e.data);
+
+      if (event.type === "phase") {
+        setStreamPhase(event.phase);
+      } else if (event.type === "round1") {
+        const role = event.role;
+        setStreamOpinions((prev) => ({ ...prev, [role]: event.text }));
+        setTimeout(() => {
+          setAppearedRoles((prev) => new Set([...prev, role]));
+        }, 50);
+        setOpen(true);
+      } else if (event.type === "round2") {
+        // round2는 별도 표시 없이 complete에서 mdtReport에 포함됨
+      } else if (event.type === "complete") {
+        setOpinions(event.opinions || {});
+        setMdtReport(event.mdt_report || "");
+        setSynthesis(extractSynthesis(event.mdt_report || ""));
+        setStreamPhase(null);
+        setLoading(false);
+        setOpen(true);
+        es.close();
+      } else if (event.type === "error") {
+        setError("MDT 생성 실패: " + event.message);
+        setLoading(false);
+        es.close();
+      }
+    };
+
+    es.onerror = () => {
+      if (loading) {
+        setError("SSE 연결 오류 — 잠시 후 다시 시도하세요.");
+        setLoading(false);
+      }
+      es.close();
+    };
+  };
+
+  const handleFullPdf = () =>
+    printFullMDTReport(mdtReport, opinions, subjectId || "");
+
+  // 렌더링용 opinions: 완성된 경우엔 opinions, 스트리밍 중엔 streamOpinions
+  const displayOpinions = opinions || streamOpinions;
+
+  return (
+    <div className="rounded-lg border border-indigo-800/60 bg-indigo-900/10 space-y-0">
+      {/* 헤더 버튼 */}
       <button
         onClick={handleGenerate}
-        disabled={loading}
+        disabled={loading && !open}
         className="w-full flex items-center justify-between px-3 py-2.5 text-left"
       >
         <div className="flex items-center gap-2">
@@ -117,7 +393,7 @@ export default function MDTPanel({ recordId }) {
           {loading && (
             <div className="flex items-center gap-1.5">
               <span className="w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" />
-              <span className="text-[10px] text-indigo-400">생성 중 (약 1-2분)...</span>
+              <span className="text-[10px] text-indigo-400">분석 중...</span>
             </div>
           )}
           {opinions && !loading && (
@@ -128,17 +404,57 @@ export default function MDTPanel({ recordId }) {
 
       {error && <p className="px-3 pb-2 text-xs text-red-400">{error}</p>}
 
-      {open && opinions && (
+      {/* 스트리밍 단계 표시 */}
+      {loading && streamPhase && (
+        <div className="px-3 pb-1">
+          <PhaseBar phase={streamPhase} />
+        </div>
+      )}
+
+      {open && Object.keys(displayOpinions).length > 0 && (
         <div className="px-3 pb-3 border-t border-indigo-800/40 pt-2 space-y-2">
-          {/* 각 전문과 의견 카드 */}
-          {roleOrder.map((role) =>
-            opinions[role] ? (
-              <OpinionCard key={role} role={role} text={opinions[role]} />
-            ) : null
+          {/* 전체 PDF 버튼 — 완료 시에만 */}
+          {isDone && (
+            <div className="flex justify-end">
+              <button
+                onClick={handleFullPdf}
+                className="flex items-center gap-1 px-2.5 py-1 rounded
+                           text-[10px] font-medium border border-indigo-600/60
+                           text-indigo-300 hover:border-indigo-400 hover:text-indigo-100
+                           transition-colors bg-indigo-900/20"
+              >
+                📄 전체 MDT 보고서 PDF
+              </button>
+            </div>
           )}
 
-          {/* 통합 소견 */}
+          {/* 전문과별 소견 카드 — 스트리밍 중 순차 등장 */}
+          {ROLE_ORDER.map((role) => {
+            const text = displayOpinions[role];
+            if (!text) return null;
+            const animating = !appearedRoles.has(role) && loading;
+            return (
+              <OpinionCard
+                key={role}
+                role={role}
+                text={text}
+                mdtReport={isDone ? mdtReport : null}
+                subjectId={subjectId}
+                animating={animating}
+              />
+            );
+          })}
+
+          {/* 통합 종합 소견 */}
           {synthesis && <SynthesisSection text={synthesis} />}
+
+          {/* 완성 후: 환자 설명 모드 + What-if 채팅 */}
+          {isDone && (
+            <>
+              <PatientModeSection recordId={recordId} mdtDone={isDone} />
+              <WhatIfChat recordId={recordId} mdtDone={isDone} />
+            </>
+          )}
 
           <p className="text-[10px] text-gray-600 text-right mt-1">
             ⚠️ AI 생성 보고서 — 임상 사용 금지

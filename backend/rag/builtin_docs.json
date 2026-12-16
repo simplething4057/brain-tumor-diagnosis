@@ -78,5 +78,84 @@
     "id": "korean_radiology_format",
     "text": "한국 방사선과 판독 보고서 형식\n\n[촬영 정보]\n검사 종류, 조영제 사용 여부, 영상 프로토콜 기술.\n\n[임상 증상]\n주요 임상 증상, 신경학적 소견, 병력 요약.\n\n[MRI 소견]\n병변의 위치(엽, 반구, 심부/표면), 크기(최대 직경 cm), 형태, 신호강도 특성(T1/T2/FLAIR/DWI), 조영증강 패턴, 주변 부종, 뇌 압박 효과, 정중선 편위, 뇌실 압박 여부를 순서대로 기술.\n\n[결론]\n가능성 높은 진단, 감별 진단, 추가 검사 및 치료 방향 권고.",
     "metadata": {"category": "report_format", "label": "general"}
+  },
+
+  {
+    "id": "nsurg_principles",
+    "text": "Neurosurgery Principles for Brain Tumors — Maximum Safe Resection (MSR): extent of resection (EOR) is a key prognostic factor in glioma. Supratotal resection (beyond enhancing tumor) improves OS in IDH-mutant glioma. Awake craniotomy with cortical/subcortical mapping is gold standard for eloquent area tumors (language, motor). Neuronavigation (StealthStation) and intraoperative MRI (iMRI) improve EOR.\n\nFunctional preservation: DTI tractography pre-op for corticospinal tract and arcuate fasciculus mapping. Intraoperative neurophysiological monitoring (IONM): motor evoked potentials (MEP), somatosensory evoked potentials (SSEP), direct cortical stimulation (DCS). 5-ALA fluorescence-guided resection enhances visualization of GBM boundaries.\n\nSurgical goals by tumor type: GBM — MSR for cytoreduction; Meningioma — Simpson Grade I-II resection; Metastasis — single lesion resection if surgically accessible and controlled primary.",
+    "metadata": {"category": "surgical_principles", "specialty": "neurosurgery", "label": "general"}
+  },
+  {
+    "id": "nsurg_gli",
+    "text": "Glioma Surgery — High-grade glioma (GBM, Grade 4): MSR with 5-ALA or iMRI guidance. Extent of resection >98% improves OS. MGMT-methylated patients benefit most from aggressive resection + TMZ. Craniotomy approach depends on location: frontotemporal (Pterional), parietal, posterior fossa.\n\nLow-grade glioma (Grade 2-3): early resection improves malignant transformation rate. Eloquent-area LGG: awake craniotomy mandatory. IDH status determines prognosis: IDH-mutant Grade 2 — 10-15 yr OS; IDH-wildtype Grade 2/3 (GBM-like behavior) — aggressive approach needed.\n\nRecurrence surgery: re-resection considered if KPS ≥70, >6 months from prior surgery, resectable disease. Tumor Treating Fields (TTFields/Optune) post-surgery for recurrent GBM. Stereotactic biopsy: for deep/eloquent lesions, bilateral thalamic lesions, or to confirm diagnosis before treatment.",
+    "metadata": {"category": "surgical_approach", "specialty": "neurosurgery", "label": "GLI"}
+  },
+  {
+    "id": "nsurg_men",
+    "text": "Meningioma Surgery — Simpson Grading: Grade I (complete resection including dura + bone) — lowest recurrence; Grade II (complete tumor + dural coagulation); Grade III (complete tumor, no dural treatment); Grade IV (partial resection); Grade V (decompression only).\n\nSurgical approach by location: Convexity — straightforward craniotomy; Skull base — pterional (sphenoid wing), retrosigmoid (posterior fossa CPA), transcondylar; Falx/parasagittal — midline approach, avoid superior sagittal sinus sacrifice. Venous sinus involvement: preop MRV mandatory; partial resection if sinus patent + SRS for residual.\n\nSpecial considerations: Hyperostosis — requires bone resection. En plaque meningioma — may require orbital/temporal bone drilling. Giant meningioma (>5cm): preoperative embolization reduces intraoperative bleeding. Grade 2-3: Simpson Grade I resection + adjuvant RT recommended.",
+    "metadata": {"category": "surgical_approach", "specialty": "neurosurgery", "label": "MEN"}
+  },
+  {
+    "id": "nsurg_met",
+    "text": "Brain Metastasis Surgery — Surgical indication: single/oligo (1-3) lesions, accessible location, good KPS (≥70), controlled or controllable systemic disease, symptomatic (mass effect, hemorrhage). Large lesion (>3cm) with significant mass effect: surgery preferred over SRS.\n\nResection vs. SRS: SRS equivalent to surgery for single ≤3cm lesions (JLGK0901, SRS-alone). Post-operative cavity SRS (LEKSELL/CyberKnife): reduces WBRT need, local control 70-80% at 12 months. WBRT reserved for multiple lesions (>4), leptomeningeal disease, poor performance status.\n\nRecurrence: re-resection for single recurrent operable lesion. Laser Interstitial Thermal Therapy (LITT): stereotactic approach for deep/eloquent recurrent lesions. Prognosis: RPA Class I (KPS≥70, age<65, controlled primary, no extracranial mets) — median OS 7.1 months; GPA score guides treatment intensity.",
+    "metadata": {"category": "surgical_approach", "specialty": "neurosurgery", "label": "MET"}
+  },
+
+  {
+    "id": "rtol_principles",
+    "text": "Radiation Oncology Principles for Brain Tumors — Target volume definitions: GTV (Gross Tumor Volume) = visible tumor on post-contrast T1 + FLAIR; CTV (Clinical Target Volume) = GTV + margin for microscopic spread (typically 1-2cm for GBM, 0.5cm for MEN); PTV (Planning Target Volume) = CTV + setup margin (3-5mm).\n\nTechniques: IMRT (Intensity-Modulated RT) / VMAT (Volumetric Modulated Arc Therapy) — conformality, steep dose gradients, OAR sparing. SRS (Stereotactic Radiosurgery) — single-fraction high-dose (18-24Gy) for ≤3cm lesions. SRT (Fractionated SRT) — 25-35Gy/5 fractions for 3-4cm or eloquent area. Proton therapy — reduces integral dose, preferred for pediatric and skull base.\n\nOAR dose constraints: Optic chiasm/nerves ≤54Gy; Brainstem max 54Gy; Cochlea mean ≤45Gy; Hippocampus (HA-WBRT) mean ≤7.3Gy; Spinal cord max ≤45Gy.",
+    "metadata": {"category": "rt_principles", "specialty": "radiation_oncology", "label": "general"}
+  },
+  {
+    "id": "rtol_gli",
+    "text": "Glioma Radiotherapy Protocols — GBM (IDH-wildtype Grade 4): Stupp protocol — CCRT 60Gy/30f (2Gy/fraction) concurrent with TMZ 75mg/m²/day × 42d, then adjuvant TMZ 150-200mg/m²/day d1-5 q28d × 6 cycles. Elderly/poor KPS: hypofractionated RT 40Gy/15f or 34Gy/10f ± TMZ.\n\nIDH-mutant Grade 3-4 astrocytoma: 60Gy/30f + adjuvant TMZ (MGMT methylated) or PCV (IDH-mutant without 1p/19q). IDH-mutant oligodendroglioma Grade 3: RT 54-60Gy + PCV (RTOG 9802, EORTC 26951). Low-grade glioma (Grade 2): 54Gy/27-30f post-resection if high-risk (age>40, STR, IDH-wildtype). Re-irradiation: consider if ≥6 months from prior RT, bevacizumab combination reduces radionecrosis risk.",
+    "metadata": {"category": "rt_protocol", "specialty": "radiation_oncology", "label": "GLI"}
+  },
+  {
+    "id": "rtol_men",
+    "text": "Meningioma Radiotherapy Protocols — Grade 1 small (<3cm): observation or SRS (Gamma Knife/CyberKnife) 12-15Gy marginal dose, local control 90-95% at 10yr. Skull base Grade 1 (cavernous sinus, clivus): SRS/SRT preferred (surgery high morbidity).\n\nGrade 2 (atypical): post-op adjuvant RT recommended. Dose 54-60Gy/27-30f (IMRT/VMAT). WHO Grade 2 high-risk (brain invasion, mitotic index ≥4): 60Gy. Fractionated SRT (5×5-6Gy or 25×2Gy) for lesions 3-4cm near OAR.\n\nGrade 3 (anaplastic): 60Gy/30f adjuvant RT after surgery. Consider re-irradiation at recurrence. Systemic therapy (bevacizumab, somatostatin analogs) for progression after RT. Recurrent Grade 1-2 post-prior RT: re-SRS or hypofractionated SRT if feasible.",
+    "metadata": {"category": "rt_protocol", "specialty": "radiation_oncology", "label": "MEN"}
+  },
+  {
+    "id": "rtol_met",
+    "text": "Brain Metastasis Radiotherapy Protocols — SRS (Stereotactic Radiosurgery): 1-4 lesions, ≤3cm each. Single fraction: 24Gy (≤2cm), 18Gy (2-3cm), 15Gy (3-4cm). Post-op SRS to resection cavity: 12-20Gy depending on cavity size. Local control 70-85% at 1yr.\n\nWBRT (Whole Brain RT): 30Gy/10f or 37.5Gy/15f. Indication: >4 lesions, leptomeningeal disease, poor KPS. Hippocampal-Avoidance WBRT (HA-WBRT) + memantine: reduces neurocognitive decline (NRG-CC001). Preferred over standard WBRT when feasible.\n\nSRS + immunotherapy/targeted therapy: TKI (EGFR/ALK inhibitors), anti-PD1 (pembrolizumab) concurrent with SRS shows enhanced local control in selected patients. Dexamethasone 4-8mg/day for symptomatic edema management. LITT (Laser Interstitial Thermal Therapy) for SRS-resistant or radionecrosis cases.",
+    "metadata": {"category": "rt_protocol", "specialty": "radiation_oncology", "label": "MET"}
+  },
+
+  {
+    "id": "noncol_principles",
+    "text": "Neuro-Oncology Molecular Markers and Prognosis — IDH mutation (IDH1 R132H most common): favorable prognosis, present in 70-80% Grade 2-3 gliomas. IDH-wildtype Grade 2: 2021 WHO classified as GBM-like, poor prognosis. MGMT promoter methylation: predicts TMZ response in GBM (40-45% methylated). IDH-mutant + MGMT methylated: best prognosis in high-grade glioma.\n\n1p/19q codeletion: specific to oligodendroglioma, favorable, PCV-responsive. TERT promoter mutation: GBM marker. CDKN2A/B homozygous deletion: Grade 4 designation in IDH-mutant astrocytoma. EGFR amplification/EGFRvIII: poor prognosis GBM, target for clinical trials.\n\nPrognosis: GBM median OS 15-18 months (Stupp protocol); IDH-mutant Grade 3 — 5yr OS 70-80%; IDH-mutant Grade 2 — 10yr OS 60-80%; IDH-mutant oligodendroglioma Grade 2-3 — 10-15yr OS. Meningioma Grade 1 — 10yr OS 80%; Grade 2 — 5yr OS 60%; Grade 3 — 5yr OS 20-30%.",
+    "metadata": {"category": "molecular_markers", "specialty": "neuro_oncology", "label": "general"}
+  },
+  {
+    "id": "noncol_gli",
+    "text": "Glioma Chemotherapy Protocols — Stupp Protocol (GBM): concurrent TMZ 75mg/m²/d × 42d with RT 60Gy/30f, then adjuvant TMZ 150-200mg/m²/d d1-5 q28d × 6 cycles. MGMT-methylated GBM: TMZ benefit confirmed (median OS 21.7 vs 15.3 months). MGMT-unmethylated: TMZ benefit minimal; consider CCNU (lomustine) + TMZ combination (CATNON trial).\n\nIDH-mutant astrocytoma Grade 3-4: TMZ adjuvant or RT + PCV. IDH-mutant oligodendroglioma: PCV (procarbazine 60mg/m² d8-21, CCNU 110mg/m² d1, vincristine 1.4mg/m² d8+29) × 6 cycles with RT, superior to RT alone (RTOG 9802).\n\nRecurrent GBM: bevacizumab (10mg/kg q2w) — PFS benefit, no OS benefit. CCNU monotherapy. Tumor Treating Fields (TTFields/Optune) + TMZ: OS 20.9 vs 16.0 months (EF-14). Vocimagene amiretrorepvec (Toca 511) under investigation.",
+    "metadata": {"category": "chemotherapy", "specialty": "neuro_oncology", "label": "GLI"}
+  },
+  {
+    "id": "noncol_men",
+    "text": "Meningioma Systemic Therapy — Grade 1-2 recurrent after surgery + RT: limited systemic options. Somatostatin analogs (octreotide, pasireotide): for SSTR2-positive meningioma, modest response (PFS benefit ~6 months). Hydroxyurea: historical use, low response rate.\n\nGrade 3 and aggressive recurrent: bevacizumab (10mg/kg q2w) + everolimus (mTOR inhibitor). Interferon-α: some activity. Checkpoint inhibitors (pembrolizumab, nivolumab): under investigation (NF2-mutant vs non-NF2 subgroups). FAK inhibitor (defactinib) for NF2-mutant meningioma — trials ongoing.\n\nMolecular profiling: NF2 mutation (50%), AKT1 E17K, SMO, TRAF7, KLF4 mutations — targeted therapy opportunities. Progesterone receptor positive: RU-486 (mifepristone) — retrospective benefit. Grade 2-3: NCCN recommends clinical trial enrollment.",
+    "metadata": {"category": "systemic_therapy", "specialty": "neuro_oncology", "label": "MEN"}
+  },
+  {
+    "id": "noncol_met",
+    "text": "Brain Metastasis Systemic Therapy — Targeted therapy with CNS penetration: EGFR-mutant NSCLC: osimertinib (3rd gen TKI, CNS ORR 70-90%), intracranial PFS advantage over SRS alone in some series. ALK-rearranged NSCLC: alectinib (CNS ORR 56%), lorlatinib (CNS ORR 75%). BRAF V600E (melanoma, NSCLC): dabrafenib + trametinib (CNS ORR 58%). HER2+ breast: tucatinib + capecitabine (HER2CLIMB), intracranial ORR 47%.\n\nImmunotherapy: pembrolizumab, nivolumab — CNS control 20-30% in PD-L1 positive NSCLC and melanoma. Dexamethasone 4-8mg/day — symptomatic edema, but may reduce immunotherapy efficacy. Seizure prophylaxis: levetiracetam (avoid phenytoin — drug interactions).\n\nPrognosis scoring: GPA (Graded Prognostic Assessment) by primary tumor type. Lung GPA 3.5-4.0 — median OS 14.8 months; Melanoma GPA 3.5-4.0 — median OS 13.2 months. WBRT should be delayed to preserve neurocognition when SRS or systemic therapy can control disease.",
+    "metadata": {"category": "systemic_therapy", "specialty": "neuro_oncology", "label": "MET"}
+  },
+
+  {
+    "id": "nrad_rano_criteria",
+    "text": "RANO (Response Assessment in Neuro-Oncology) Criteria — Post-treatment response assessment for high-grade glioma (Wen et al. 2010):\n\nComplete Response (CR): disappearance of all enhancing disease, stable/decreased non-enhancing T2/FLAIR, off steroids, stable neurologically ≥4 weeks.\nPartial Response (PR): ≥50% decrease in sum of products of perpendicular diameters of enhancing lesions, stable/decreased non-enhancing T2/FLAIR.\nProgressive Disease (PD): ≥25% increase in enhancing tumor, or new lesions, or significant increase in non-enhancing T2/FLAIR disease.\nStable Disease (SD): all other.\n\nPseudoprogression: apparent increase in enhancement within first 3 months post-RT (up to 30% GBM, especially MGMT-methylated). MRI perfusion (DSC-MRI): rCBV >1.75 suggests true progression. MR spectroscopy: Cho/NAA ratio >1 suggests viable tumor. Imaging follow-up at 6-8 weeks resolves ambiguity.",
+    "metadata": {"category": "response_assessment", "label": "general"}
+  },
+  {
+    "id": "nrad_advanced_mri",
+    "text": "Advanced MRI Techniques for Brain Tumors — DSC-MRI (Dynamic Susceptibility Contrast): rCBV (relative cerebral blood volume) map — elevated in high-grade glioma (rCBV>2), lower in radiation necrosis. Differentiates recurrence from treatment effect.\n\nMR Spectroscopy (MRS): Cho (choline) elevated in active tumor (cell membrane turnover). NAA (N-acetylaspartate) reduced in tumor. Cr (creatine) relatively stable. Cho/Cr >2.0 and Cho/NAA >1.5 suggest high-grade. Lipid/lactate peaks indicate necrosis.\n\nDTI (Diffusion Tensor Imaging): FA (fractional anisotropy) maps for white matter tract integrity. Corticospinal tract, arcuate fasciculus visualization pre-surgery. Infiltration of eloquent tracts: displaces vs. infiltrates distinction critical for surgical planning.\n\nBOLD fMRI: pre-surgical eloquent cortex mapping (motor, language). Distance from tumor to eloquent cortex predicts surgical risk. Perfusion CT/MRI: blood-brain barrier permeability (Ktrans) in pharmacokinetic modeling.",
+    "metadata": {"category": "advanced_mri", "label": "general"}
+  },
+  {
+    "id": "nrad_mdt_protocol",
+    "text": "MDT Neuroradiology Review Protocol — Pre-MDT imaging requirements: post-contrast T1 (1mm isotropic), T2/FLAIR, DWI/ADC, SWI (hemorrhage, calcification). Advanced sequences as indicated: DSC-MRI (tumor vs. radiation necrosis), MRS (grade assessment), DTI (surgical planning).\n\nKey imaging questions for MDT: 1) Enhancement pattern — ring vs. nodular vs. homogeneous; 2) Mass effect and midline shift; 3) Eloquent area involvement (motor strip, Broca/Wernicke, optic radiation); 4) Leptomeningeal spread; 5) Multifocality; 6) Vascular encasement (ICA, MCA, venous sinus).\n\nPost-treatment surveillance: GBM — MRI at 2-3 months post-RT, then q3 months. Meningioma Grade 1 — annual MRI ×5yr. Brain met post-SRS — MRI at 6-8 weeks, then q3 months ×1yr, then q6 months.\n\nResponse reporting: document T1 enhancement volume (cm³), T2/FLAIR changes, new lesions, mass effect, steroid dose at time of imaging.",
+    "metadata": {"category": "mdt_protocol", "label": "general"}
   }
 ]

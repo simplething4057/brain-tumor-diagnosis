@@ -1,6 +1,8 @@
 # Brain Tumor 3-Class Diagnosis System
 
-뇌 MRI 파일(`.nii`)을 업로드하면 **GLI(신경교종) · MEN(뇌수막종) · MET(전이성 뇌종양)** 3종을 자동 분류하고, NiiVue 기반 3D MRI 뷰어 · RAG+LLM 한국어 방사선 소견 보고서 · 라디오제노믹스 추정 · 임상시험 매칭 · MDT 다학제 협진 보고서 · RANO 종단 추적까지 제공하는 풀스택 의료 AI 플랫폼입니다.
+뇌 MRI 파일(`.nii`)을 업로드하면 **GLI(신경교종) · MEN(뇌수막종) · MET(전이성 뇌종양)** 3종을 자동 분류하고, NiiVue 기반 3D MRI 뷰어 · RAG+LLM 한국어 방사선 소견 보고서 · 라디오제노믹스 추정 · 임상시험 매칭 · MDT 다학제 협진 보고서(실시간 SSE 스트리밍) · RANO 종단 추적까지 제공하는 풀스택 의료 AI 플랫폼입니다.
+
+MDT 패널은 **실시간 스트리밍 UX**를 갖추고 있어 RAG 조회 → Round1 소견 → Round2 반론 → 최종 종합 단계를 단계별로 렌더링합니다. 완료 후에는 **What-if 가상 시나리오 채팅**(치료 계획 Q&A)과 **환자 설명 모드**(의학 용어 없는 평이한 한국어 번역)를 추가 제공합니다.
 
 ---
 
@@ -9,11 +11,12 @@
 1. [시스템 아키텍처](#시스템-아키텍처)
 2. [예측 모드](#예측-모드)
 3. [고급 분석 기능](#고급-분석-기능)
-4. [기술 스택](#기술-스택)
-5. [구현 과정](#구현-과정)
-6. [트러블슈팅](#트러블슈팅)
-7. [설치 및 실행](#설치-및-실행)
-8. [디렉토리 구조](#디렉토리-구조)
+4. [창의적 UX 기능](#창의적-ux-기능)
+5. [기술 스택](#기술-스택)
+6. [구현 과정](#구현-과정)
+7. [트러블슈팅](#트러블슈팅)
+8. [설치 및 실행](#설치-및-실행)
+9. [디렉토리 구조](#디렉토리-구조)
 
 ---
 
@@ -43,7 +46,11 @@
 │                                                                  │
 │  GET  /api/radiogenomics/{id}  → services/radiogenomics.py      │
 │  GET  /api/trials/{id}         → services/trial_matching.py     │
-│  GET  /api/mdt/{id}            → services/mdt.py (LLM)          │
+│  POST /api/report/{id}         → rag/report_generator.py        │
+│  GET  /api/mdt/{id}            → services/mdt_agents.py (LLM)   │
+│  GET  /api/mdt/{id}/stream     → SSE 실시간 스트리밍            │
+│  POST /api/mdt/{id}/chat       → What-if 가상 시나리오 채팅     │
+│  POST /api/mdt/{id}/patient-mode → 환자 설명 모드 번역          │
 │  PATCH /api/history/{id}/patient → 환자 ID·스캔 메타 등록       │
 │  GET  /api/patients/{pid}/timeline → RANO 종단 추적             │
 │                                                                  │
@@ -91,7 +98,53 @@
 | **라디오제노믹스** | `GET /api/radiogenomics/{id}` | 영상 특징(ET비율·부종·병변 수)에서 IDH 변이·MGMT 메틸화 등 분자 마커 추정 |
 | **임상시험 매칭** | `GET /api/trials/{id}` | ClinicalTrials.gov API로 종양 타입·예측 결과에 맞는 임상시험 목록 반환 |
 | **MDT 보고서** | `POST /api/mdt/{id}` | **2라운드 토론 프로토콜**: Round1(4개 전문과 독립 소견) → Round2(상호 검토·반론) → 종합 치료 계획 |
+| **MDT 스트리밍** | `GET /api/mdt/{id}/stream` | **SSE 실시간 스트리밍**: RAG → Round1 → Round2 → Synthesis 단계별 카드 렌더링 |
 | **종단 추적** | `PATCH /api/history/{id}/patient` + `GET /api/patients/{pid}/timeline` | 환자 ID·스캔 날짜·라벨 등록 → RANO 기준 반응 평가 타임라인 |
+
+---
+
+## 창의적 UX 기능
+
+MDT 패널을 중심으로 4가지 창의적 UX 기능이 추가되었습니다.
+
+### 1. 세그멘테이션 오버레이 불투명도 슬라이더
+
+NiiVueViewer에 세그멘테이션 오버레이 불투명도를 실시간으로 조절하는 슬라이더를 추가했습니다.
+
+- **SEG ON 상태**에서만 슬라이더 표시 (10% ~ 100%, 기본값 80%)
+- NiiVue API: `volume.opacity` + `updateGLVolume()` 직접 조작 → 페이지 리로드 없이 즉시 반영
+- 사용법: 세그멘테이션 오버레이를 활성화한 뒤 슬라이더를 좌우로 드래그
+
+### 2. MDT 토론 실시간 SSE 스트리밍
+
+MDT 보고서 생성 과정을 Server-Sent Events(SSE)로 실시간 렌더링합니다.
+
+- **PhaseBar**: RAG 조회 → Round 1 → Round 2 → Synthesis 단계 진행률 표시
+- 각 전문의 의견이 완성될 때마다 카드 형태로 순차 등장 (fade-in 애니메이션)
+- 캐시 히트 시: 0.3초 간격 재생 애니메이션으로 UX 일관성 유지
+- FastAPI `StreamingResponse` + `asyncio.Queue` 패턴, `media_type="text/event-stream"`
+
+```
+이벤트 흐름:
+  phase(rag) → phase(round1) → round1(×4) → phase(round2) → round2(×4) → phase(synthesis) → complete
+```
+
+### 3. What-if 가상 시나리오 채팅
+
+MDT 보고서 완료 후 하단에 채팅 UI가 나타나 MDT 맥락 위에서 가상 시나리오를 질의할 수 있습니다.
+
+- MDT 보고서 전문이 시스템 프롬프트에 포함되어 대화 컨텍스트 유지
+- Enter 전송, 대화 히스토리 UI 렌더링
+- 엔드포인트: `POST /api/mdt/{id}/chat` (Pydantic `MDTChatRequest` 검증)
+- 활용 예시: "방사선 치료 대신 수술만 한다면 예후는?", "MGMT 양성이라면 테모졸로마이드 추가 가능한가?"
+
+### 4. 환자 설명 모드
+
+MDT 보고서를 의학 용어 없이 환자가 이해할 수 있는 평이한 한국어로 번역합니다.
+
+- 토글 버튼 클릭 → 첫 번째 호출 시 LLM 번역 실행 → 이후 캐시에서 즉시 반환
+- 엔드포인트: `POST /api/mdt/{id}/patient-mode`
+- 번역 조건: 의학 약어 풀어쓰기, 치료 옵션 쉬운 표현, 보호자·환자 눈높이
 
 ---
 
@@ -145,7 +198,8 @@
 |------|------|------|
 | **React 19 + Vite** | UI 프레임워크 | 컴포넌트 기반 SPA |
 | **Tailwind CSS 4** | 스타일링 | 다크 테마 유틸리티 클래스 |
-| **NiiVue** | 3D MRI 뷰어 | WebGL 기반 NIfTI 렌더링. 커스텀 `brats_seg` LUT로 NCR(붉은색)/ED(주황색)/ET(노란색) 오버레이 |
+| **NiiVue** | 3D MRI 뷰어 | WebGL 기반 NIfTI 렌더링. 커스텀 `brats_seg` LUT로 NCR(붉은색)/ED(주황색)/ET(노란색) 오버레이. 불투명도 슬라이더로 실시간 조절 |
+| **EventSource (SSE)** | 실시간 스트리밍 | MDT 토론 단계별 실시간 렌더링. `openMDTStream()` 헬퍼로 추상화 |
 | **axios** | HTTP 클라이언트 | 백엔드 API 통신, Job 상태 폴링 |
 
 ### 인프라
@@ -154,7 +208,7 @@
 |------|------|------|
 | **Docker Compose** | 컨테이너화 | 백엔드 + PostgreSQL + Celery Worker + Redis 단일 명령 실행. BraTS Docker 소켓 마운트 포함 |
 | **Celery + Redis** | 비동기 태스크 큐 | Celery Worker(concurrency=1)로 무거운 ML 태스크 큐잉. Redis를 브로커·결과 저장소로 사용 |
-| **pytest** | 테스트 | 단위 101개 + 통합 19개 = 120 passed, 2 skipped (신규: MDT v2 12개 + 검증 모듈 16개) |
+| **pytest** | 테스트 | 단위 168개 + 통합 31개 = **199 passed, 2 skipped** (신규: MDT 스트리밍 17개 + MDT 통합 14개) |
 
 ---
 
@@ -214,6 +268,20 @@ DB 컬럼 5개(`mdt_report`, `radiogenomics`, `patient_id`, `scan_date`, `scan_l
 - `validate_model.py`: 라벨된 NIfTI 디렉토리 → Accuracy·Macro F1·ROC-AUC·혼동 행렬 측정. GLI/MEN/MET 서브폴더 방식과 `manifest.csv` 방식 모두 지원.
 - `kaggle_data.py`: Kaggle API로 BraTS 2024 경쟁 데이터 자동 다운로드. `--guide` 옵션으로 수동 준비 가이드 출력.
 - 신규 단위 테스트 28개 추가: MDT v2 구조 12개 + 검증 모듈 16개
+
+### Phase 10 — 창의적 UX 기능 & 테스트 완성
+
+**4가지 창의적 UX 기능** 구현 (NiiVue 오버레이 슬라이더 · SSE 스트리밍 · What-if 채팅 · 환자 설명 모드).
+
+**세그멘테이션 오버레이 불투명도 슬라이더**: NiiVue `volume.opacity` + `updateGLVolume()` API를 직접 조작해 리로드 없이 슬라이더 실시간 반영. SEG ON 상태에서만 슬라이더 표시.
+
+**MDT SSE 스트리밍**: `run_mdt()`에 `event_queue: asyncio.Queue | None` 파라미터 추가. 내부 `_emit()` 헬퍼로 각 단계 종료 시 이벤트를 큐에 발송. `GET /api/mdt/{id}/stream` 엔드포인트가 `StreamingResponse`로 큐 이벤트를 SSE 형식(`data: {...}\n\n`)으로 클라이언트에 중계. 프론트 `MDTPanel`에서 `EventSource`로 수신 → 단계별 PhaseBar 진행 + OpinionCard 순차 등장.
+
+**What-if 가상 시나리오 채팅**: `POST /api/mdt/{id}/chat`로 MDT 보고서 전문을 시스템 컨텍스트에 주입. `MDTChatRequest` Pydantic 모델로 `question` 필드 검증.
+
+**환자 설명 모드**: `POST /api/mdt/{id}/patient-mode`로 MDT 보고서를 의학 용어 없는 평이한 한국어로 LLM 번역. 프론트 첫 클릭 시 호출, 이후 캐시 반환.
+
+**테스트 완성**: 단위 테스트 17개(MDT 스트리밍 이벤트 타입·순서·에러 처리) + 통합 테스트 14개(SSE Content-Type·data 라인·chat·patient-mode) 추가. `conftest.py`에 `services.mdt_agents.vector_store` 전역 패치 추가로 기존 테스트 하위 호환 유지. **총 199 passed, 2 skipped.**
 
 ---
 
@@ -437,9 +505,15 @@ npm run dev
 ### 4. 테스트 실행
 
 ```powershell
-cd backend
-pytest tests/ -v
-# 120 passed, 2 skipped (BraTS Docker 미설치 환경 skip)
+# Docker 컨테이너 내부에서 실행
+docker compose exec backend python -m pytest tests/unit/ -v
+# 168 passed, 1 skipped
+
+docker compose exec backend python -m pytest tests/integration/test_api.py -v
+# 31 passed, 1 skipped
+
+# 전체 (199 passed, 2 skipped)
+docker compose exec backend python -m pytest tests/ -v
 ```
 
 ### 5. ML 모델 검증 (선택)
@@ -516,24 +590,27 @@ brain-tumor-diagnosis/
 │   ├── services/
 │   │   ├── radiogenomics.py       # 영상 특징 → 분자 마커 추정
 │   │   ├── trial_matching.py      # ClinicalTrials.gov API 매칭
-│   │   ├── mdt_agents.py          # MDT 2라운드 토론 프로토콜 (Round1→Round2→종합)
+│   │   ├── mdt_agents.py          # MDT 2라운드 토론 + asyncio.Queue SSE 이벤트
 │   │   └── longitudinal.py        # RANO 종단 추적 타임라인
 │   ├── validation/
 │   │   ├── validate_model.py      # RF 모델 검증 (Accuracy·F1·AUC·혼동행렬)
 │   │   └── kaggle_data.py         # Kaggle BraTS 데이터 다운로드 헬퍼
 │   ├── tests/
-│   │   ├── unit/                  # 101개 단위 테스트 (MDT v2·검증 모듈 포함)
-│   │   └── integration/           # 19개 통합 테스트
+│   │   ├── unit/                  # 168개 단위 테스트 (MDT 스트리밍 17개 포함)
+│   │   │   ├── conftest.py        # chromadb·vector_store 전역 모의
+│   │   │   └── test_mdt_streaming.py  # SSE 이벤트 순서·구조 검증
+│   │   └── integration/           # 31개 통합 테스트 (MDT Stream·Chat·PatientMode 포함)
 │   └── main.py                    # FastAPI 앱·CORS·lifespan (auto-migration 포함)
 ├── frontend/src/
 │   ├── components/
-│   │   ├── NiiVueViewer.jsx       # 3D MRI 뷰어 (brats_seg LUT)
+│   │   ├── NiiVueViewer.jsx       # 3D MRI 뷰어 (brats_seg LUT + 불투명도 슬라이더)
 │   │   ├── ResultPanel.jsx        # 결과·보고서 패널
 │   │   ├── FileUpload.jsx         # NIfTI 다중 파일 업로드
 │   │   ├── RadiogenomicsPanel.jsx # 라디오제노믹스 추정 결과
 │   │   ├── TrialsPanel.jsx        # 임상시험 매칭 목록
-│   │   ├── MDTPanel.jsx           # 다학제 협진 보고서
+│   │   ├── MDTPanel.jsx           # SSE 스트리밍·What-if 채팅·환자 설명 모드
 │   │   └── TimelinePanel.jsx      # RANO 종단 추적 타임라인
+│   ├── utils/api.js               # openMDTStream·chatWithMDT·getPatientReport
 │   └── App.jsx
 ├── ml_pipeline/
 │   ├── src/

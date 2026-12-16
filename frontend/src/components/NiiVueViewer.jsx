@@ -38,7 +38,18 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
       : availableModalities[0];
     setActiveModality(defaultMod);
   }, [subjectId]);
+
+  // no_seg 모드: 백엔드 세그멘테이션 완료 후 "seg"가 새로 추가되면 뷰어 리로드
+  const prevHasSegRef = useRef(availableModalities.includes("seg"));
+  useEffect(() => {
+    const nowHasSeg = availableModalities.includes("seg");
+    if (!prevHasSegRef.current && nowHasSeg && nvRef.current && subjectId) {
+      loadVolumes(nvRef.current, subjectId, activeModality, true, fileExts);
+    }
+    prevHasSegRef.current = nowHasSeg;
+  }, [availableModalities]);
   const [sliceType, setSliceType] = useState(2);
+  const [segOpacity, setSegOpacity] = useState(80); // 0-100
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
 
@@ -113,7 +124,7 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
           url: getFileUrl(sid, "seg"),
           name: `seg${segExt}`,
           colormap: "brats_seg",
-          opacity: isSegOnly ? 1.0 : 0.8,
+          opacity: isSegOnly ? 1.0 : segOpacity / 100,
           visible: true,
         });
       }
@@ -169,6 +180,20 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
     }
   };
 
+  const handleSegOpacity = (e) => {
+    const val = Number(e.target.value);
+    setSegOpacity(val);
+    if (nvRef.current) {
+      const nv = nvRef.current;
+      // seg volume이 2번째 볼륨으로 로드됨
+      const segVol = nv.volumes.length > 1 ? nv.volumes[nv.volumes.length - 1] : null;
+      if (segVol) {
+        segVol.opacity = val / 100;
+        nv.updateGLVolume();
+      }
+    }
+  };
+
   const handleSliceType = (type) => {
     setSliceType(type);
     if (nvRef.current) nvRef.current.setSliceType(type);
@@ -207,6 +232,23 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
         >
           {showSeg ? "SEG ON" : "SEG OFF"}
         </button>
+
+        {showSeg && availableModalities.includes("seg") && (
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] text-gray-500">투명도</span>
+            <input
+              type="range"
+              min="10"
+              max="100"
+              step="5"
+              value={segOpacity}
+              onChange={handleSegOpacity}
+              className="w-16 h-1 accent-orange-400 cursor-pointer"
+              title={`SEG 불투명도: ${segOpacity}%`}
+            />
+            <span className="text-[10px] text-gray-500 w-7">{segOpacity}%</span>
+          </div>
+        )}
 
         <div className="w-px h-4 bg-gray-600 mx-1" />
 

@@ -4,6 +4,7 @@ DB 마이그레이션: predictions 테이블에 신규 컬럼 추가
 
 새로 추가되는 컬럼:
   mdt_report    TEXT NULL   — MDT 다학제 협진 보고서
+  mdt_opinions  JSON NULL   — MDT Round1 전공별 소견 (캐시용)
   radiogenomics JSON NULL   — Radiogenomics 추정 결과
   patient_id    VARCHAR NULL — 종단 추적용 환자 ID
   scan_date     DATETIME NULL — 스캔 날짜
@@ -24,6 +25,7 @@ def _sqlite_migrate(db_path: str) -> None:
 
     additions = [
         ("mdt_report",    "TEXT"),
+        ("mdt_opinions",  "TEXT"),   # SQLite는 JSON → TEXT로 저장
         ("radiogenomics", "TEXT"),   # SQLite는 JSON → TEXT로 저장
         ("patient_id",    "VARCHAR(100)"),
         ("scan_date",     "DATETIME"),
@@ -59,6 +61,7 @@ def _postgres_migrate(database_url: str) -> None:
 
     additions = [
         ("mdt_report",    "TEXT"),
+        ("mdt_opinions",  "JSONB"),
         ("radiogenomics", "JSONB"),
         ("patient_id",    "VARCHAR(100)"),
         ("scan_date",     "TIMESTAMP"),

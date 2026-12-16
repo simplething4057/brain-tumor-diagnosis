@@ -129,6 +129,36 @@ export async function generateMDTReport(recordId) {
 }
 
 /**
+ * MDT SSE 스트리밍 연결 반환 (EventSource)
+ * 호출부에서 직접 onmessage/onerror 등록 필요
+ */
+export function openMDTStream(recordId) {
+  return new EventSource(`/api/mdt/${recordId}/stream`);
+}
+
+/**
+ * MDT What-if 가상 시나리오 채팅
+ */
+export async function chatWithMDT(recordId, question) {
+  const { data } = await api.post(
+    `/mdt/${recordId}/chat`,
+    { question },
+    { timeout: 60000 }
+  );
+  return data; // { question, answer }
+}
+
+/**
+ * MDT 환자 설명 모드 — 평이한 한국어 번역
+ */
+export async function getPatientReport(recordId) {
+  const { data } = await api.post(`/mdt/${recordId}/patient-mode`, null, {
+    timeout: 60000,
+  });
+  return data; // { patient_report }
+}
+
+/**
  * 환자 케이스에 분석 결과 연결
  */
 export async function setPatientInfo(recordId, { patientId, scanDate, scanLabel }) {

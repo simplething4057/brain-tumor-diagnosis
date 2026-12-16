@@ -86,6 +86,13 @@ export default function App() {
       });
       setRecordId(finalData.record_id);
       if (finalData.file_exts) setFileExts(finalData.file_exts);
+      // no_seg 모드에서 백엔드가 seg 파일을 생성한 경우 — 3D 뷰어 색상 오버레이 활성화
+      if (finalData.generated_seg) {
+        setAvailableModalities(prev =>
+          prev.includes("seg") ? prev : [...prev, "seg"]
+        );
+        setFileExts(prev => ({ ...prev, seg: ".nii.gz" }));
+      }
     } catch (e) {
       const msg = e.response?.data?.detail || e.message || "예측 요청 실패";
       setError(msg);
@@ -207,7 +214,6 @@ export default function App() {
             <ResultPanel
               result={result}
               recordId={recordId}
-              captureViewerImage={() => viewerRef.current?.captureImage() ?? ""}
             />
           </aside>
         )}

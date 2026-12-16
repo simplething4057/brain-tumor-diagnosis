@@ -3,6 +3,7 @@ ChromaDB 벡터스토어 — builtin_docs.json 기반 동적 문서 관리
 - 모든 문서(내장/사용자)를 청킹하여 doc_id 메타데이터와 함께 저장
 - 논리 문서 단위로 CRUD 수행 (여러 청크를 하나의 문서로 관리)
 - 구 스키마(doc_id 없음) 감지 시 자동 마이그레이션
+- MDT 전공별 컬렉션 지원 (neurosurgery / radiation_oncology / neuro_oncology)
 """
 import json
 import chromadb
@@ -15,6 +16,14 @@ from loguru import logger
 from core.config import settings
 
 BUILTIN_DOCS_PATH = Path(__file__).parent / "builtin_docs.json"
+
+# MDT 전공별 ChromaDB 컬렉션 이름 매핑
+# "radiology" role은 기존 main 컬렉션(brain_tumor_rag) 사용
+_SPECIALTY_COLLECTION_NAMES: dict[str, str] = {
+    "neurosurgery":       "mdt_neurosurgery",
+    "radiation_oncology": "mdt_radiation_oncology",
+    "neuro_oncology":     "mdt_neuro_oncology",
+}
 
 # 임베딩 모델 토큰 한계(256)를 감안한 안전 청크 크기
 # 영어: ~300chars = ~75tokens, 한국어: ~300chars × 1-2 tokens/char = 300-600tokens
@@ -50,6 +59,7 @@ class VectorStore:
         self._client = None
         self._collection = None
         self._embedder = None
+        self._specialty_coll: dict[str, any] = {}  # collection_name → collection
 
     # ── 초기화 헬퍼 ─────────────────────────────────────────────────────────
 
@@ -86,12 +96,16 @@ class VectorStore:
                 self._sync_builtin_docs()
         return self._collection
 
-    def _needs_migration(self) -> bool:
-        """doc_id 메타데이터 필드가 없으면 구 스키마로 판단."""
-        sample = self._collection.get(limit=1, include=["metadatas"])
+    @staticmethod
+    def _check_needs_migration(collection) -> bool:
+        """doc_id 메타데이터 필드가 없으면 구 스키마로 판단 (컬렉션 공용 헬퍼)."""
+        sample = collection.get(limit=1, include=["metadatas"])
         if not sample["ids"]:
             return False
         return "doc_id" not in (sample["metadatas"][0] or {})
+
+    def _needs_migration(self) -> bool:
+        return self._check_needs_migration(self._collection)
 
     def _load_initial_docs(self) -> None:
         docs = _load_builtin_docs()
@@ -163,6 +177,134 @@ class VectorStore:
             where=where,
         )
         return results["documents"][0] if results["documents"] else []
+
+    # ── MDT 전공별 컬렉션 ───────────────────────────────────────────────────────
+
+    def _load_specialty_docs(self, collection, specialty_role: str) -> None:
+        """specialty 메타데이터가 일치하는 builtin_docs만 컬렉션에 로드."""
+        docs = _load_builtin_docs()
+        specialty_docs = [
+            d for d in docs
+            if d.get("metadata", {}).get("specialty") == specialty_role
+        ]
+        if not specialty_docs:
+            logger.warning(f"전공 '{specialty_role}' 전용 문서 없음")
+            return
+        embedder = self._get_embedder()
+        ids, texts, metas = self._prepare_chunks(specialty_docs, builtin=True)
+        embeddings = embedder.encode(texts).tolist()
+        collection.add(documents=texts, ids=ids, metadatas=metas, embeddings=embeddings)
+        logger.info(
+            f"MDT 전공 RAG [{specialty_role}]: {len(specialty_docs)}개 문서 "
+            f"({len(ids)} 청크) 로드 완료"
+        )
+
+    def get_specialty_collection(self, role: str):
+        """MDT 전공별 ChromaDB 컬렉션 반환. radiology 또는 미정의 role은 None 반환."""
+        collection_name = _SPECIALTY_COLLECTION_NAMES.get(role)
+        if not collection_name:
+            return None
+
+        if collection_name not in self._specialty_coll:
+            client = self._get_client()
+            coll = client.get_or_create_collection(
+                name=collection_name,
+                metadata={"hnsw:space": "cosine"},
+            )
+            if coll.count() == 0:
+                self._load_specialty_docs(coll, role)
+            elif self._needs_migration_for(coll):
+                logger.info(f"전공 컬렉션 [{collection_name}] 마이그레이션")
+                client.delete_collection(collection_name)
+                coll = client.create_collection(
+                    name=collection_name, metadata={"hnsw:space": "cosine"}
+                )
+                self._load_specialty_docs(coll, role)
+            else:
+                self._sync_specialty_docs(coll, role)
+            self._specialty_coll[collection_name] = coll
+
+        return self._specialty_coll[collection_name]
+
+    def _needs_migration_for(self, collection) -> bool:
+        return self._check_needs_migration(collection)
+
+    def _sync_specialty_docs(self, collection, role: str) -> None:
+        docs = _load_builtin_docs()
+        specialty_docs = [d for d in docs if d.get("metadata", {}).get("specialty") == role]
+        existing = collection.get(include=["metadatas"])
+        existing_ids = {m.get("doc_id") for m in existing["metadatas"] if m}
+        new_docs = [d for d in specialty_docs if d["id"] not in existing_ids]
+        if not new_docs:
+            return
+        embedder = self._get_embedder()
+        ids, texts, metas = self._prepare_chunks(new_docs, builtin=True)
+        embeddings = embedder.encode(texts).tolist()
+        collection.add(documents=texts, ids=ids, metadatas=metas, embeddings=embeddings)
+        logger.info(f"전공 RAG [{role}]: {len(new_docs)}개 증분 추가")
+
+    def query_specialty(self, role: str, query_text: str, n_results: int = 2) -> list[str]:
+        """
+        MDT 전공별 RAG 쿼리.
+        - radiology / 미정의 role → 메인 brain_tumor_rag 컬렉션 fallback
+        - 전공 컬렉션이 비어 있으면 메인 컬렉션 fallback
+        """
+        coll = self.get_specialty_collection(role)
+        if coll is None or coll.count() == 0:
+            return self.query(query_text, n_results=n_results)
+
+        embedder = self._get_embedder()
+        q_emb = embedder.encode([query_text]).tolist()
+        results = coll.query(
+            query_embeddings=q_emb,
+            n_results=min(n_results, coll.count()),
+        )
+        docs = results["documents"][0] if results["documents"] else []
+        return docs if docs else self.query(query_text, n_results=n_results)
+
+    def query_synthesis(
+        self,
+        query_text: str,
+        n_results_main: int = 2,
+        n_results_specialty: int = 1,
+    ) -> list[str]:
+        """
+        MDT Synthesis용 통합 RAG 조회.
+        단일 임베딩으로 메인 컬렉션 + 3개 전공 컬렉션을 쿼리 (encode() 1회).
+        결과는 텍스트 기준으로 중복 제거 후 순서 유지.
+        """
+        embedder = self._get_embedder()
+        q_emb = embedder.encode([query_text]).tolist()
+
+        seen: set[str] = set()
+        docs: list[str] = []
+
+        # 메인 컬렉션 (일반 가이드라인)
+        main_coll = self.get_collection()
+        main_res = main_coll.query(
+            query_embeddings=q_emb,
+            n_results=min(n_results_main, main_coll.count()),
+        )
+        for doc in (main_res["documents"][0] if main_res["documents"] else []):
+            if doc not in seen:
+                seen.add(doc)
+                docs.append(doc)
+
+        # 전공별 컬렉션 (신경외과 / 방사선종양학과 / 신경종양내과)
+        for role in ("neurosurgery", "radiation_oncology", "neuro_oncology"):
+            coll = self.get_specialty_collection(role)
+            if coll is None or coll.count() == 0:
+                continue
+            sp_res = coll.query(
+                query_embeddings=q_emb,
+                n_results=min(n_results_specialty, coll.count()),
+            )
+            for doc in (sp_res["documents"][0] if sp_res["documents"] else []):
+                if doc not in seen:
+                    seen.add(doc)
+                    docs.append(doc)
+
+        return docs
 
     # ── 문서 관리 API ────────────────────────────────────────────────────────
 

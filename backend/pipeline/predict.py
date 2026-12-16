@@ -263,6 +263,10 @@ def run_prediction_no_seg(subject_id: str, mri_paths: dict) -> dict:
         # 단일 seg → run_prediction 과 동일한 경로로 처리
         result = run_prediction(subject_id, seg_path)
         result["mode"] = "segresnet"
+        # 3D 뷰어에서 색상 오버레이를 위해 upload_path에 seg 복사
+        upload_seg = out_dir / "seg.nii.gz"
+        shutil.copy2(seg_path, upload_seg)
+        result["generated_seg"] = True
         return result
 
     except FileNotFoundError as e:
@@ -306,6 +310,15 @@ def run_prediction_no_seg(subject_id: str, mri_paths: dict) -> dict:
     confidence = float(proba[y_pred_enc])
 
     logger.info(f"[{subject_id}] BraTS Docker → {prediction} (conf={confidence:.3f})")
+
+    # 3D 뷰어 색상 오버레이를 위해 예측 클래스의 seg를 upload_path에 복사
+    pred_seg = seg_paths.get(prediction)
+    generated_seg = False
+    if pred_seg and Path(pred_seg).exists():
+        upload_seg = out_dir / "seg.nii.gz"
+        shutil.copy2(pred_seg, upload_seg)
+        generated_seg = True
+
     return {
         "subject_id": subject_id,
         "prediction": prediction,
@@ -315,4 +328,5 @@ def run_prediction_no_seg(subject_id: str, mri_paths: dict) -> dict:
         "met_prob": float(proba[2]),
         "features": feats,
         "mode": "brats_docker",
+        "generated_seg": generated_seg,
     }

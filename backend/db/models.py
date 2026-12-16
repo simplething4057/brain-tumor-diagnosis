@@ -32,6 +32,7 @@ class PredictionRecord(Base):
     report: Mapped[str | None] = mapped_column(Text, nullable=True)
     # ── MDT 다학제 협진 보고서 ────────────────────────────────────────────────
     mdt_report: Mapped[str | None] = mapped_column(Text, nullable=True)
+    mdt_opinions: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # Round1 전공별 소견
     # ── Radiogenomics 추정 결과 ───────────────────────────────────────────────
     radiogenomics: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # ── 종단 추적 (Longitudinal Tracking) ────────────────────────────────────
@@ -54,6 +55,7 @@ class PredictionRecord(Base):
             "features": self.features,
             "report": self.report,
             "mdt_report": self.mdt_report,
+            "mdt_opinions": self.mdt_opinions,
             "radiogenomics": self.radiogenomics,
             "patient_id": self.patient_id,
             "scan_date": self.scan_date.isoformat() if self.scan_date else None,

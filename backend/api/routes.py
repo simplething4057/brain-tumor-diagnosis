@@ -13,9 +13,10 @@ import uuid
 import shutil
 from pathlib import Path
 
-from fastapi import APIRouter, File, UploadFile, HTTPException, Depends
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, File, UploadFile, HTTPException, Depends, Body
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from pydantic import BaseModel
 
 from core.config import settings
 from db.database import get_db
@@ -24,7 +25,7 @@ from pipeline.predict import run_prediction, run_prediction_hybrid, run_predicti
 from rag.report_generator import generate_report
 from services.trial_matching import fetch_trials
 from services.radiogenomics import predict_radiogenomics
-from services.mdt_agents import run_mdt
+from services.mdt_agents import run_mdt, _call_llm as _mdt_call_llm
 
 router = APIRouter(prefix="/api")
 
@@ -272,6 +273,7 @@ async def predict_status(job_id: str, db: AsyncSession = Depends(get_db)):
         "features": result.get("features", {}),
         "mode": mode,
         "file_exts": file_exts,
+        "generated_seg": result.get("generated_seg", False),
     }
 
 
@@ -412,12 +414,26 @@ async def create_radiogenomics(record_id: int, db: AsyncSession = Depends(get_db
 @router.post("/mdt/{record_id}")
 async def create_mdt_report(record_id: int, db: AsyncSession = Depends(get_db)):
     """다학제 협진(MDT) 멀티 에이전트 보고서 생성 (4 specialist + orchestrator)"""
+    from loguru import logger
+
     record = await crud.get_prediction_by_id(db, record_id)
     if not record:
         raise HTTPException(status_code=404, detail="예측 기록 없음")
 
+    # 캐시 히트: 저장된 opinions도 함께 반환 (프론트엔드 카드 렌더링용)
     if record.mdt_report:
-        return {"record_id": record_id, "mdt_report": record.mdt_report}
+        return {
+            "record_id": record_id,
+            "mdt_report": record.mdt_report,
+            "opinions": record.mdt_opinions or {},
+        }
+
+    # 방사선 소견 없이 MDT 생성 시 경고 (degraded 출력 가능성 알림)
+    if not record.report:
+        logger.warning(
+            f"MDT record_id={record_id}: 방사선 소견 보고서 없음 — "
+            "RAG 연동 품질 저하. POST /api/report/{id} 먼저 호출 권장."
+        )
 
     mdt_result = await run_mdt(
         prediction=record.prediction,
@@ -427,14 +443,190 @@ async def create_mdt_report(record_id: int, db: AsyncSession = Depends(get_db)):
         met_prob=record.met_prob,
         features=record.features,
         radiogenomics=record.radiogenomics,
+        radiology_report=record.report,
     )
 
-    await crud.update_record_fields(record_id, mdt_report=mdt_result["mdt_report"])
+    await crud.update_record_fields(
+        record_id,
+        mdt_report=mdt_result["mdt_report"],
+        mdt_opinions=mdt_result["opinions"],
+    )
     return {
         "record_id": record_id,
         "mdt_report": mdt_result["mdt_report"],
         "opinions": mdt_result["opinions"],
     }
+
+
+# ─── MDT 스트리밍 SSE ────────────────────────────────────────────────────────
+
+_SPECIALTY_MAP = {a["role"]: a["specialty"] for a in [
+    {"role": "radiology",          "specialty": "신경방사선과"},
+    {"role": "neurosurgery",       "specialty": "신경외과"},
+    {"role": "radiation_oncology", "specialty": "방사선종양학과"},
+    {"role": "neuro_oncology",     "specialty": "신경종양내과"},
+]}
+_ROLE_ORDER = list(_SPECIALTY_MAP.keys())
+
+
+@router.get("/mdt/{record_id}/stream")
+async def stream_mdt_report(record_id: int, db: AsyncSession = Depends(get_db)):
+    """MDT 보고서를 SSE(Server-Sent Events)로 실시간 스트리밍."""
+    import json
+    from loguru import logger
+
+    record = await crud.get_prediction_by_id(db, record_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="예측 기록 없음")
+
+    if not record.report:
+        logger.warning(f"MDT stream record_id={record_id}: 방사선 소견 없음 — 품질 저하 가능")
+
+    # DB 세션 의존성 종료 전 필요한 모든 데이터 추출
+    snap = {
+        "id": record.id,
+        "prediction": record.prediction,
+        "confidence": record.confidence,
+        "gli_prob": record.gli_prob,
+        "men_prob": record.men_prob,
+        "met_prob": record.met_prob,
+        "features": record.features,
+        "radiogenomics": record.radiogenomics,
+        "report": record.report,
+        "mdt_report": record.mdt_report,
+        "mdt_opinions": record.mdt_opinions or {},
+    }
+    is_cached = bool(snap["mdt_report"])
+
+    async def _generate():
+        if is_cached:
+            # 캐시 재생: 각 에이전트 카드를 0.3초 간격으로 순차 방출
+            yield f"data: {json.dumps({'type': 'phase', 'phase': 'round1', 'message': '1차 소견 (저장된 결과 재생)'})}\n\n"
+            for role in _ROLE_ORDER:
+                text = snap["mdt_opinions"].get(role)
+                if text:
+                    await asyncio.sleep(0.3)
+                    yield f"data: {json.dumps({'type': 'round1', 'role': role, 'specialty': _SPECIALTY_MAP.get(role, role), 'text': text})}\n\n"
+            yield f"data: {json.dumps({'type': 'complete', 'mdt_report': snap['mdt_report'], 'opinions': snap['mdt_opinions']})}\n\n"
+            return
+
+        # 신규 생성: run_mdt 를 event_queue 모드로 실행
+        queue = asyncio.Queue()
+
+        async def _run():
+            try:
+                result = await run_mdt(
+                    prediction=snap["prediction"],
+                    confidence=snap["confidence"],
+                    gli_prob=snap["gli_prob"],
+                    men_prob=snap["men_prob"],
+                    met_prob=snap["met_prob"],
+                    features=snap["features"],
+                    radiogenomics=snap["radiogenomics"],
+                    radiology_report=snap["report"],
+                    event_queue=queue,
+                )
+                await crud.update_record_fields(
+                    snap["id"],
+                    mdt_report=result["mdt_report"],
+                    mdt_opinions=result["opinions"],
+                )
+            except Exception as e:
+                await queue.put({"type": "error", "message": str(e)})
+
+        mdt_task = asyncio.create_task(_run())
+
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=180.0)
+                except asyncio.TimeoutError:
+                    yield f"data: {json.dumps({'type': 'error', 'message': 'MDT 생성 타임아웃 (3분)'})}\n\n"
+                    break
+                yield f"data: {json.dumps(event)}\n\n"
+                if event.get("type") in ("complete", "error"):
+                    break
+        finally:
+            # complete 이벤트 수신 후에도 _run()이 crud.update_record_fields()를
+            # 아직 실행 중일 수 있으므로 취소 대신 완료를 기다린다 (최대 15초).
+            if not mdt_task.done():
+                try:
+                    await asyncio.wait_for(mdt_task, timeout=15.0)
+                except Exception:
+                    mdt_task.cancel()
+
+    return StreamingResponse(
+        _generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+    )
+
+
+# ─── MDT What-if 채팅 ────────────────────────────────────────────────────────
+
+class MDTChatRequest(BaseModel):
+    question: str
+
+
+@router.post("/mdt/{record_id}/chat")
+async def mdt_chat(record_id: int, req: MDTChatRequest, db: AsyncSession = Depends(get_db)):
+    """MDT 컨텍스트를 유지한 채 가상 시나리오 질문에 답변."""
+    record = await crud.get_prediction_by_id(db, record_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="예측 기록 없음")
+    if not record.mdt_report:
+        raise HTTPException(status_code=422, detail="MDT 보고서를 먼저 생성하세요.")
+
+    context = (
+        f"환자 뇌 MRI AI 분석 결과:\n"
+        f"- 종양 유형: {record.prediction} (신뢰도 {record.confidence:.1%})\n\n"
+        f"다학제 협진 보고서 요약 (최근 2000자):\n"
+        f"{record.mdt_report[:2000]}"
+    )
+    system = (
+        "당신은 뇌종양 다학제 협진(MDT) AI 보조 시스템입니다. "
+        "의사가 가상 시나리오('만약 ~라면?')나 추가 임상 질문을 할 때 "
+        "근거 기반으로 간결하게 답변합니다. 한국어로만 답변하십시오. "
+        "마크다운 기호(#, ##, *, **, --, ---)를 절대 사용하지 마십시오. "
+        "이모지도 사용하지 마십시오. 일반 텍스트와 번호 목록(1. 2. 3.)만 사용하십시오."
+    )
+    prompt = f"{context}\n\n의사 질문: {req.question}"
+
+    answer = await _mdt_call_llm(system, prompt, max_tokens=600)
+    return {"question": req.question, "answer": answer}
+
+
+# ─── MDT 환자 설명 모드 ───────────────────────────────────────────────────────
+
+@router.post("/mdt/{record_id}/patient-mode")
+async def get_patient_friendly_report(record_id: int, db: AsyncSession = Depends(get_db)):
+    """MDT 보고서를 환자/보호자가 이해하기 쉬운 언어로 번역."""
+    record = await crud.get_prediction_by_id(db, record_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="예측 기록 없음")
+    if not record.mdt_report:
+        raise HTTPException(status_code=422, detail="MDT 보고서를 먼저 생성하세요.")
+
+    system = (
+        "당신은 의료 커뮤니케이션 전문가입니다. "
+        "복잡한 의학 보고서를 환자와 보호자가 쉽게 이해할 수 있도록 번역합니다. "
+        "한국어로만 작성하십시오. "
+        "마크다운 기호(#, ##, *, **, --, ---)를 절대 사용하지 마십시오. "
+        "이모지도 사용하지 마십시오. 일반 텍스트와 번호 목록(1. 2. 3.)만 사용하십시오."
+    )
+    prompt = (
+        "다음 의료 전문가용 MDT 보고서를 환자와 보호자를 위한 쉬운 언어로 번역하십시오.\n\n"
+        "규칙:\n"
+        "1. 의학 용어를 일상 언어로 대체 (예: '절제술' → '수술로 종양을 제거')\n"
+        "2. 치료 계획을 단계별 번호 목록(1. 2. 3.)으로 단순화\n"
+        "3. 각 치료의 목적을 한 문장으로 설명\n"
+        "4. 걱정을 덜 수 있도록 따뜻하고 이해하기 쉬운 톤 유지\n"
+        "5. 전체 400단어 이내\n\n"
+        f"MDT 보고서:\n{record.mdt_report[:3000]}"
+    )
+
+    patient_text = await _mdt_call_llm(system, prompt, max_tokens=700)
+    return {"patient_report": patient_text}
 
 
 # ─── Longitudinal Tracking ───────────────────────────────────────────────────
