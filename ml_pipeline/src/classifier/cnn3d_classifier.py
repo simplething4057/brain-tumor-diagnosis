@@ -33,7 +33,10 @@ INV_LABEL = {v: k for k, v in LABEL_MAP.items()}
 def _load_nii(path: Path | str) -> tuple[np.ndarray, np.ndarray]:
     import nibabel as nib
     img = nib.load(str(path))
-    return img.get_fdata().astype(np.float32), img.affine
+    vol = img.get_fdata().astype(np.float32)
+    if vol.ndim == 4:
+        vol = vol[..., 0]
+    return vol, img.affine
 
 
 def _zscore(vol: np.ndarray) -> np.ndarray:
