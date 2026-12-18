@@ -20,6 +20,15 @@ const SEG_LABELS = {
   ],
 };
 
+const COLORMAPS = [
+  { value: "brats_seg", label: "기본 (BraTS)"  },
+  { value: "plasma",    label: "Plasma"        },
+  { value: "hot",       label: "Hot"           },
+  { value: "inferno",   label: "Inferno"       },
+  { value: "viridis",   label: "Viridis"       },
+  { value: "cool",      label: "Cool"          },
+];
+
 const NiiVueViewer = forwardRef(function NiiVueViewer(
   { subjectId, availableModalities, fileExts = {}, prediction = null },
   ref
@@ -30,6 +39,7 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
     availableModalities.includes("t1c") ? "t1c" : availableModalities[0]
   );
   const [showSeg, setShowSeg] = useState(true);
+  const [colormap, setColormap] = useState("brats_seg");
 
   // subjectId가 바뀌면 activeModality를 새 모달리티 목록에 맞게 리셋
   useEffect(() => {
@@ -100,31 +110,34 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
     return () => {};
   }, [subjectId]);
 
-  const loadVolumes = async (nv, sid, modality, withSeg, exts = {}) => {
+  const loadVolumes = async (nv, sid, modality, withSeg, exts = {}, cm = colormap) => {
     setIsLoading(true);
     setError(null);
     try {
       const volumes = [];
       const isSegOnly = modality === "seg";
 
+      const hasSeg = availableModalities.includes("seg") && withSeg;
+
       if (!isSegOnly) {
         const modExt = exts[modality] || ".nii";
-        const hasSeg = availableModalities.includes("seg") && withSeg;
         volumes.push({
           url: getFileUrl(sid, modality),
           name: `${modality}${modExt}`,
-          colormap: hasSeg ? "gray" : "plasma",
+          // SEG ON → T1c는 항상 흑백, SEG OFF → 선택 컬러맵(brats_seg 선택 시 gray)
+          colormap: hasSeg ? "gray" : (cm === "brats_seg" ? "plasma" : cm),
           opacity: 1.0,
           visible: true,
         });
       }
 
-      if (withSeg && availableModalities.includes("seg")) {
+      if (hasSeg) {
         const segExt = exts["seg"] || ".nii";
         volumes.push({
           url: getFileUrl(sid, "seg"),
           name: `seg${segExt}`,
-          colormap: "brats_seg",
+          // 선택한 컬러맵을 종양 부위(세그 볼륨)에 적용
+          colormap: cm === "brats_seg" ? "brats_seg" : cm,
           opacity: isSegOnly ? 1.0 : segOpacity / 100,
           visible: true,
         });
@@ -195,6 +208,14 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
     }
   };
 
+  const handleColormapChange = async (e) => {
+    const cm = e.target.value;
+    setColormap(cm);
+    if (nvRef.current && subjectId) {
+      await loadVolumes(nvRef.current, subjectId, activeModality, showSeg, fileExts, cm);
+    }
+  };
+
   const handleSliceType = (type) => {
     setSliceType(type);
     if (nvRef.current) nvRef.current.setSliceType(type);
@@ -250,6 +271,19 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
             <span className="text-[10px] text-gray-500 w-7">{segOpacity}%</span>
           </div>
         )}
+
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] text-gray-500">색상</span>
+          <select
+            value={colormap}
+            onChange={handleColormapChange}
+            className="text-[11px] bg-gray-700 text-gray-300 border border-gray-600 rounded px-1.5 py-0.5 cursor-pointer hover:bg-gray-600"
+          >
+            {COLORMAPS.map(({ value, label }) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
+        </div>
 
         <div className="w-px h-4 bg-gray-600 mx-1" />
 
