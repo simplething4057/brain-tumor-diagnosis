@@ -2,6 +2,7 @@ import RadiogenomicsPanel from "./RadiogenomicsPanel";
 import TrialMatchingPanel from "./TrialMatchingPanel";
 import MDTPanel from "./MDTPanel";
 import LongitudinalPanel from "./LongitudinalPanel";
+import ReportPanel from "./ReportPanel";
 
 
 const LABEL_INFO = {
@@ -264,6 +265,7 @@ export default function ResultPanel({ result, recordId }) {
       {recordId && (
         <div className="space-y-2 pt-1">
           <p className="text-[10px] text-gray-500 uppercase tracking-wider">고급 분석</p>
+          <ReportPanel recordId={recordId} />
           <RadiogenomicsPanel recordId={recordId} />
           <TrialMatchingPanel recordId={recordId} />
           <MDTPanel recordId={recordId} />

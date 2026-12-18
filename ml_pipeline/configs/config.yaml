@@ -83,9 +83,9 @@ features:
 # Meta-Classifier 설정
 # ──────────────────────────────────────────
 classifier:
-  type: "random_forest"        # 1단계: RF (빠름)
-  # type: "mlp"               # 2단계: MLP
-  # type: "xgboost"           # 대안
+  type: "random_forest"        # "random_forest" | "mlp" | "cnn"
+  # type: "mlp"
+  # type: "cnn"               # T1c 패치 End-to-End 3D CNN (세그멘테이션 불필요)
 
   random_forest:
     n_estimators: 200
@@ -97,6 +97,14 @@ classifier:
     dropout: 0.3
     epochs: 100
     lr: 0.001
+
+  cnn:
+    patch_size: [64, 64, 64]   # T1c에서 추출할 3D 패치 크기 (복셀)
+    epochs: 50                 # 학습 에포크
+    lr: 0.001                  # 학습률 (Adam)
+    batch_size: 4              # GPU 메모리에 따라 조절
+    dropout: 0.5               # FC 레이어 Dropout 비율
+    model_save_path: "models/weights/cnn3d_classifier.pkl"
 
   train_split: 0.7
   val_split: 0.15

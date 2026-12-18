@@ -40,6 +40,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-btuser}:${POSTGRES_PASSWORD:-btpass}@db:5432/${POSTGRES_DB:-brain_tumor}
       REDIS_URL: redis://redis:6379/0
+      CLASSIFIER_TYPE: ${CLASSIFIER_TYPE:-cnn}
     volumes:
       - ./backend:/app
       - ./ml_pipeline:/ml_pipeline:ro

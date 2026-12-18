@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from core.config import settings
 from db.database import get_db
 from db import crud
-from pipeline.predict import run_prediction, run_prediction_hybrid, run_prediction_no_seg
+from pipeline.predict import run_prediction, run_prediction_hybrid, run_prediction_no_seg, run_prediction_cnn
 from rag.report_generator import generate_report
 from services.trial_matching import fetch_trials
 from services.radiogenomics import predict_radiogenomics
@@ -76,7 +76,12 @@ async def _run_job(job_id: str, subject_id: str, seg_path, mri_paths: dict):
     """백그라운드 예측 태스크 — 완료 즉시 DB 저장 (서버 재시작 대비)"""
     async with _inference_sem:  # 동시 ML 추론 1개로 제한
         try:
-            if seg_path is not None and mri_paths:
+            if settings.classifier_type == "cnn":
+                # End-to-End 3D CNN: T1c 패치 직접 분류 (세그멘테이션 불필요)
+                result = await asyncio.to_thread(
+                    run_prediction_cnn, subject_id, mri_paths, seg_path
+                )
+            elif seg_path is not None and mri_paths:
                 # hybrid: seg + MRI 모두 제공 → GLI는 업로드 seg, MEN/MET는 BraTS Docker
                 result = await asyncio.to_thread(run_prediction_hybrid, subject_id, seg_path, mri_paths)
             elif seg_path is not None:
@@ -385,6 +390,102 @@ async def get_clinical_trials(record_id: int, db: AsyncSession = Depends(get_db)
         "trials": trials,
         "total": len(trials),
     }
+
+
+# ─── Ontology: 차감별 진단 추론 ──────────────────────────────────────────────
+
+@router.get("/ontology/reasoning/{record_id}")
+async def get_ontology_reasoning(record_id: int, db: AsyncSession = Depends(get_db)):
+    """
+    OWL 추론기 기반 차감별 진단 (Differential Diagnosis)
+    RadLex / NCI Thesaurus / SNOMED CT 주석 포함
+
+    Returns:
+        {
+            record_id, prediction, differential_diagnosis: {
+                primary: {tumor_type, probability, nci_code, sct_id,
+                          supporting_rules, opposing_rules},
+                differentials: [...],
+                ontology_flags: {...},
+                reasoning_path: [...],
+                snomed_findings: [...],
+                treatment_recommendation: [...],
+                disclaimer: "..."
+            }
+        }
+    """
+    from ontology.ontology_manager import ontology_manager
+
+    record = await crud.get_prediction_by_id(db, record_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="예측 기록 없음")
+
+    prediction_stub = {
+        "prediction": record.prediction,
+        "confidence": record.confidence,
+        "gli_prob": record.gli_prob,
+        "men_prob": record.men_prob,
+        "met_prob": record.met_prob,
+        "features": record.features or {},
+    }
+
+    diff_summary = ontology_manager.get_differential_summary(prediction_stub)
+    return {
+        "record_id": record_id,
+        "prediction": record.prediction,
+        "differential_diagnosis": diff_summary,
+    }
+
+
+@router.get("/ontology/enrich/{record_id}")
+async def get_ontology_enriched(record_id: int, db: AsyncSession = Depends(get_db)):
+    """
+    예측 결과에 RadLex / NCI Thesaurus / SNOMED CT 전체 주석 반환
+    (개발/디버깅용)
+    """
+    from ontology.ontology_manager import ontology_manager
+
+    record = await crud.get_prediction_by_id(db, record_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="예측 기록 없음")
+
+    prediction_stub = {
+        "prediction": record.prediction,
+        "confidence": record.confidence,
+        "gli_prob": record.gli_prob,
+        "men_prob": record.men_prob,
+        "met_prob": record.met_prob,
+        "features": record.features or {},
+    }
+    enriched = ontology_manager.enrich_prediction_result(prediction_stub)
+    # DifferentialDiagnosisResult 객체 직렬화
+    ont = enriched.get("ontology", {})
+    if "differential_diagnosis" in ont and ont["differential_diagnosis"] is not None:
+        from ontology.owl_reasoner import DifferentialDiagnosisResult
+        dd = ont["differential_diagnosis"]
+        if isinstance(dd, DifferentialDiagnosisResult):
+            ont["differential_diagnosis"] = {
+                "primary": {
+                    "tumor_type": dd.primary.tumor_type,
+                    "probability": dd.primary.probability,
+                    "confidence_level": dd.primary.confidence_level,
+                    "nci_code": dd.primary.nci_code,
+                    "sct_id": dd.primary.sct_id,
+                    "supporting_rules": dd.primary.supporting_rules,
+                    "opposing_rules": dd.primary.opposing_rules,
+                },
+                "differentials": [
+                    {
+                        "tumor_type": d.tumor_type,
+                        "probability": d.probability,
+                        "nci_code": d.nci_code,
+                    }
+                    for d in dd.differentials
+                ],
+                "reasoning_path": dd.reasoning_path,
+                "ontology_flags": dd.ontology_flags,
+            }
+    return {"record_id": record_id, "ontology": ont}
 
 
 # ─── Radiogenomics ───────────────────────────────────────────────────────────

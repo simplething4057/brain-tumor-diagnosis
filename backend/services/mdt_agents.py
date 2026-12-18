@@ -408,6 +408,51 @@ async def run_mdt(
     analysis_summary = _make_analysis_summary(
         prediction, confidence, gli_prob, men_prob, met_prob, features, radiogenomics
     )
+
+    # ── 온톨로지 추론: MDT 분석 요약에 차감별 진단 컨텍스트 주입 ──────────────
+    differential_diagnosis: dict = {}
+    try:
+        from ontology.ontology_manager import ontology_manager
+        prediction_stub = {
+            "prediction": prediction,
+            "confidence": confidence,
+            "gli_prob": gli_prob,
+            "men_prob": men_prob,
+            "met_prob": met_prob,
+            "features": features or {},
+        }
+        differential_diagnosis = ontology_manager.get_differential_summary(prediction_stub)
+        # analysis_summary에 주요 온톨로지 소견 추가 (각 에이전트 프롬프트에 자동 포함)
+        if differential_diagnosis and "primary" in differential_diagnosis:
+            primary = differential_diagnosis["primary"]
+            nci_code = primary.get("nci_code", "")
+            sct_id   = primary.get("sct_id", "")
+            supporting = primary.get("supporting_rules", [])
+            opposing   = primary.get("opposing_rules", [])
+            ont_lines  = [
+                "",
+                "## 온톨로지 추론 (RadLex / NCI Thesaurus / SNOMED CT)",
+                f"- 1차 진단: [{nci_code}] {prediction} (SCT:{sct_id})",
+            ]
+            if supporting:
+                ont_lines.append("- 지지 근거: " + "; ".join(supporting[:2]))
+            if opposing:
+                ont_lines.append("- 감별 주의: " + "; ".join(opposing[:2]))
+            diffs = differential_diagnosis.get("differentials", [])
+            if diffs:
+                diff_str = ", ".join(
+                    f"{d['tumor_type']}({d.get('probability', 0):.0%})"
+                    for d in diffs
+                )
+                ont_lines.append(f"- 감별 후보: {diff_str}")
+            treatments = differential_diagnosis.get("treatment_recommendation", [])
+            if treatments:
+                ont_lines.append("- NCI 치료 권고: " + ", ".join(treatments[:2]))
+            analysis_summary += "\n".join(ont_lines)
+        logger.info(f"[MDT-Ontology] 온톨로지 추론 완료 — {prediction} 차감별진단 주입")
+    except Exception as _ont_err:
+        logger.warning(f"[MDT-Ontology] 온톨로지 추론 실패 (MDT 계속): {_ont_err}")
+
     # Disclaimer 제거 후 프롬프트에 주입 (노이즈 방지)
     report_section = (
         _strip_report_disclaimer(radiology_report)
@@ -541,6 +586,7 @@ async def run_mdt(
         'mdt_report': mdt_report,
         'opinions': round1,
         'round2_opinions': round2,
+        'differential_diagnosis': differential_diagnosis,
     })
 
     return {
@@ -550,4 +596,5 @@ async def run_mdt(
         "synthesis": synthesis,
         "mdt_report": mdt_report,
         "errors": errors,
+        "differential_diagnosis": differential_diagnosis,
     }

@@ -41,6 +41,16 @@ class Settings(BaseSettings):
         return self.ml_path / "models" / "weights" / "best_ucsf_segresnet.pth"
 
     @property
+    def cnn_model_path(self) -> Path:
+        return self.ml_path / "models" / "weights" / "cnn3d_classifier.pkl"
+
+    @property
+    def classifier_type(self) -> str:
+        """CLASSIFIER_TYPE 환경변수: 'rf' | 'mlp' | 'cnn'  (기본: 'rf')"""
+        import os
+        return os.environ.get("CLASSIFIER_TYPE", "rf").lower()
+
+    @property
     def seg_output_path(self) -> Path:
         # /ml_pipeline은 :ro 마운트이므로 쓰기 가능한 /app/outputs 사용
         p = Path(self.upload_dir).parent / "outputs" / "segmentation"

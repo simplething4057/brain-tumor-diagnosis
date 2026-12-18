@@ -32,6 +32,9 @@ REPORT_PROMPT_TEMPLATE = """당신은 대한민국 상급종합병원의 신경�
 ## 임상적 해석 단서
 {clinical_hints}
 
+## 온톨로지 기반 차감별 진단 (RadLex / NCI Thesaurus / SNOMED CT)
+{ontology_context}
+
 ## 작성 규칙
 - 한국어(한글)로만 작성. 일본어 사용 금지.
 - ET, ED, NCR, T1C, FLAIR 등 의학 약어는 영문 그대로 사용 가능.
@@ -244,6 +247,22 @@ async def generate_report(
     feature_summary = _format_features(feats, prediction)
     clinical_hints  = _build_clinical_hints(feats, prediction)
 
+    # 온톨로지 컨텍스트 생성 (RadLex / NCI / SNOMED CT / OWL 추론)
+    try:
+        from ontology.ontology_manager import ontology_manager
+        prediction_stub = {
+            "prediction": prediction,
+            "confidence": confidence,
+            "gli_prob": gli_prob,
+            "men_prob": men_prob,
+            "met_prob": met_prob,
+            "features": feats,
+        }
+        ontology_context = ontology_manager.build_llm_context(prediction_stub)
+    except Exception as _ont_err:
+        logger.warning(f"온톨로지 컨텍스트 생성 실패 (보고서 생성 계속): {_ont_err}")
+        ontology_context = ""
+
     prompt = REPORT_PROMPT_TEMPLATE.format(
         context=context,
         prediction=prediction,
@@ -253,6 +272,7 @@ async def generate_report(
         met_prob=met_prob,
         feature_summary=feature_summary,
         clinical_hints=clinical_hints,
+        ontology_context=ontology_context,
     )
 
     try:

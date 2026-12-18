@@ -52,3 +52,8 @@ passlib[bcrypt]==1.7.4
 # Celery / Redis 작업 큐 (REDIS_URL 환경변수 설정 시 활성화)
 celery[redis]==5.4.0
 redis==5.0.6
+
+# Ontology (RadLex / NCI Thesaurus / SNOMED CT / OWL 추론기)
+# owlready2 — OWL DL 온톨로지 + HermiT/Pellet 추론기 내장
+# Java 17+ 필요 (Pellet 추론기용); Java 없으면 규칙 기반 모드로 자동 fallback
+owlready2>=0.46

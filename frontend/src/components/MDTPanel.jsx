@@ -206,6 +206,161 @@ function PatientModeSection({ recordId, mdtDone }) {
   );
 }
 
+/** 온톨로지 추론 패널 (차감별 진단 + 플래그) */
+function OntologyPanel({ diffDx }) {
+  const [open, setOpen] = useState(false);
+  if (!diffDx || !diffDx.primary) return null;
+
+  const { primary, differentials = [], ontology_flags = {}, reasoning_path = [],
+          snomed_findings = [], treatment_recommendation = [], disclaimer } = diffDx;
+
+  const TUMOR_COLORS = {
+    GLI: "text-sky-400 border-sky-700/40 bg-sky-900/10",
+    MEN: "text-green-400 border-green-700/40 bg-green-900/10",
+    MET: "text-orange-400 border-orange-700/40 bg-orange-900/10",
+  };
+  const primaryColor = TUMOR_COLORS[primary.tumor_type] || "text-gray-400 border-gray-700 bg-gray-800/20";
+
+  const FLAG_LABELS = {
+    hasHighEnhancement:    { label: "조영증강↑", color: "bg-red-900/50 text-red-300 border-red-700/40" },
+    hasSignificantNecrosis:{ label: "괴사↑",     color: "bg-orange-900/50 text-orange-300 border-orange-700/40" },
+    hasExtensiveEdema:     { label: "부종↑",     color: "bg-yellow-900/50 text-yellow-300 border-yellow-700/40" },
+    isMultipleLesions:     { label: "다발성",    color: "bg-purple-900/50 text-purple-300 border-purple-700/40" },
+    suggestsRingEnhancement:{ label: "Ring패턴", color: "bg-pink-900/50 text-pink-300 border-pink-700/40" },
+    isLargeTumor:          { label: "대형",      color: "bg-gray-700/60 text-gray-300 border-gray-600/40" },
+  };
+  const activeFlags = Object.entries(FLAG_LABELS).filter(([k]) => ontology_flags[k]);
+
+  const confBadge = {
+    high:     "bg-green-900/50 text-green-300 border-green-700/40",
+    moderate: "bg-yellow-900/50 text-yellow-300 border-yellow-700/40",
+    low:      "bg-red-900/50 text-red-300 border-red-700/40",
+  }[primary.confidence_level] || "bg-gray-700 text-gray-300";
+
+  return (
+    <div className="rounded border border-cyan-800/50 bg-cyan-900/10">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="w-full flex items-center gap-2 px-3 py-2 text-left"
+      >
+        <span className="text-cyan-400 text-sm">🧬</span>
+        <span className="text-xs font-medium text-cyan-300">온톨로지 추론 (OWL 차감별 진단)</span>
+        <span className="text-[10px] text-gray-500 ml-auto">
+          {open ? "▲" : "▼"}
+        </span>
+      </button>
+
+      {open && (
+        <div className="px-3 pb-3 border-t border-cyan-800/40 pt-2 space-y-3">
+          {/* 1차 진단 카드 */}
+          <div className={`rounded border ${primaryColor} p-2.5`}>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500">1차 진단</span>
+              <span className="text-xs font-semibold">{primary.tumor_type}</span>
+              <span className={`text-[9px] border rounded px-1.5 py-0.5 ${confBadge}`}>
+                {primary.confidence_level}
+              </span>
+              <span className="text-[10px] text-gray-400 ml-auto">
+                {(primary.probability * 100).toFixed(0)}%
+              </span>
+            </div>
+            <div className="text-[10px] text-gray-500 mt-0.5 font-mono">
+              NCIt:{primary.nci_code} · SCT:{primary.sct_id}
+            </div>
+            {primary.supporting_rules?.length > 0 && (
+              <div className="mt-1.5 space-y-0.5">
+                {primary.supporting_rules.map((r, i) => (
+                  <p key={i} className="text-[10px] text-cyan-300/80 leading-snug">✓ {r}</p>
+                ))}
+              </div>
+            )}
+            {primary.opposing_rules?.length > 0 && (
+              <div className="mt-1 space-y-0.5">
+                {primary.opposing_rules.map((r, i) => (
+                  <p key={i} className="text-[10px] text-orange-300/80 leading-snug">✗ {r}</p>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 감별 후보 */}
+          {differentials.length > 0 && (
+            <div className="space-y-1">
+              <p className="text-[10px] text-gray-500 uppercase tracking-wider">감별 진단 후보</p>
+              {differentials.map((d) => {
+                const dc = TUMOR_COLORS[d.tumor_type] || "text-gray-400 border-gray-700 bg-gray-800/20";
+                return (
+                  <div key={d.tumor_type} className={`rounded border ${dc} px-2 py-1.5 flex items-center gap-2`}>
+                    <span className="text-xs font-medium">{d.tumor_type}</span>
+                    <span className="text-[10px] text-gray-400">{(d.probability * 100).toFixed(0)}%</span>
+                    <span className="text-[9px] text-gray-500 font-mono ml-auto">NCIt:{d.nci_code}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 온톨로지 플래그 */}
+          {activeFlags.length > 0 && (
+            <div>
+              <p className="text-[10px] text-gray-500 uppercase tracking-wider mb-1">영상 플래그</p>
+              <div className="flex flex-wrap gap-1">
+                {activeFlags.map(([key, { label, color }]) => (
+                  <span key={key} className={`text-[9px] border rounded px-1.5 py-0.5 ${color}`}>
+                    {label}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* SNOMED CT 소견 */}
+          {snomed_findings.length > 0 && (
+            <div>
+              <p className="text-[10px] text-gray-500 uppercase tracking-wider mb-1">SNOMED CT 소견</p>
+              <div className="space-y-0.5">
+                {snomed_findings.map((f, i) => (
+                  <p key={i} className="text-[10px] text-gray-400 font-mono">{f}</p>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* NCI 치료 권고 */}
+          {treatment_recommendation.length > 0 && (
+            <div>
+              <p className="text-[10px] text-gray-500 uppercase tracking-wider mb-1">NCI 치료 권고</p>
+              <div className="space-y-0.5">
+                {treatment_recommendation.map((t, i) => (
+                  <p key={i} className="text-[10px] text-cyan-400/80 font-mono">{t}</p>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 추론 경로 토글 */}
+          {reasoning_path.length > 0 && (
+            <details className="text-[10px]">
+              <summary className="cursor-pointer text-gray-600 hover:text-gray-400 select-none">
+                추론 경로 보기 ({reasoning_path.length}단계)
+              </summary>
+              <div className="mt-1.5 space-y-0.5 pl-2 border-l border-gray-700">
+                {reasoning_path.map((step, i) => (
+                  <p key={i} className="text-gray-500 leading-snug font-mono">{step}</p>
+                ))}
+              </div>
+            </details>
+          )}
+
+          {disclaimer && (
+            <p className="text-[9px] text-gray-600 leading-snug">{disclaimer}</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** What-if 가상 시나리오 채팅 */
 function WhatIfChat({ recordId, mdtDone }) {
   const [messages, setMessages] = useState([]);
@@ -292,12 +447,13 @@ function WhatIfChat({ recordId, mdtDone }) {
 }
 
 export default function MDTPanel({ recordId, subjectId }) {
-  const [opinions,  setOpinions]  = useState(null); // { role: text }
-  const [synthesis, setSynthesis] = useState(null);
-  const [mdtReport, setMdtReport] = useState("");
-  const [loading,   setLoading]   = useState(false);
-  const [error,     setError]     = useState(null);
-  const [open,      setOpen]      = useState(false);
+  const [opinions,    setOpinions]    = useState(null); // { role: text }
+  const [synthesis,   setSynthesis]   = useState(null);
+  const [mdtReport,   setMdtReport]   = useState("");
+  const [loading,     setLoading]     = useState(false);
+  const [error,       setError]       = useState(null);
+  const [open,        setOpen]        = useState(false);
+  const [diffDx,      setDiffDx]      = useState(null); // 온톨로지 차감별 진단
 
   // 스트리밍 전용 state
   const [streamPhase,    setStreamPhase]    = useState(null);
@@ -348,6 +504,7 @@ export default function MDTPanel({ recordId, subjectId }) {
         setOpinions(event.opinions || {});
         setMdtReport(event.mdt_report || "");
         setSynthesis(extractSynthesis(event.mdt_report || ""));
+        if (event.differential_diagnosis) setDiffDx(event.differential_diagnosis);
         setStreamPhase(null);
         setLoading(false);
         setOpen(true);
@@ -447,6 +604,9 @@ export default function MDTPanel({ recordId, subjectId }) {
 
           {/* 통합 종합 소견 */}
           {synthesis && <SynthesisSection text={synthesis} />}
+
+          {/* 온톨로지 차감별 진단 */}
+          {diffDx && <OntologyPanel diffDx={diffDx} />}
 
           {/* 완성 후: 환자 설명 모드 + What-if 채팅 */}
           {isDone && (

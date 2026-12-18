@@ -9,11 +9,16 @@ Brain Tumor 3-Class Discrimination System
   # 2. 3종 추론 (Docker 필요)
   python main.py --step infer --subject BraTS-GLI-00000-000
 
-  # 3. 특징 추출
+  # 3. 특징 추출 (RF/MLP 경로에만 필요)
   python main.py --step extract
 
-  # 4. 분류기 학습
+  # 4-A. RF/MLP 분류기 학습
   python main.py --step train
+
+  # 4-B. 3D CNN 학습 (T1c 패치, 세그멘테이션 불필요)
+  python main.py --step train --classifier cnn
+  #   또는 전용 스크립트 사용:
+  python train_cnn.py [--epochs 50] [--patch 64] [--dry-run]
 
   # 5. 단일 피험자 예측
   python main.py --step predict --subject BraTS-GLI-00000-000
@@ -123,7 +128,7 @@ def step_train(config: dict):
     import pandas as pd
     from sklearn.model_selection import train_test_split
     from src.classifier.meta_classifier import TumorTypeClassifier
-    logger.info("=== STEP: 분류기 학습 시작 ===")
+    logger.info("=== STEP: 분류기 학습 시작 (RF/MLP) ===")
 
     feat_path = Path(config["features"]["output_dir"]) / "features.csv"
     df = pd.read_csv(feat_path)
@@ -145,8 +150,34 @@ def step_train(config: dict):
     clf.evaluate(X_test, y_test)
     clf.save()
 
-    imp = clf.feature_importance()
-    logger.info(f"\n특징 중요도 Top 10:\n{imp.head(10)}")
+    if config["classifier"].get("type", "random_forest") != "cnn":
+        try:
+            imp = clf.feature_importance()
+            logger.info(f"\n특징 중요도 Top 10:\n{imp.head(10)}")
+        except Exception:
+            pass
+
+
+def step_train_cnn(config: dict, epochs: int | None = None, patch: int | None = None):
+    """T1c 패치 End-to-End 3D CNN 학습 (train_cnn.py 호출)"""
+    from train_cnn import train
+    from pathlib import Path as _Path
+
+    cnn_cfg = config["classifier"].get("cnn", {})
+    patch_n = patch or cnn_cfg.get("patch_size", [64, 64, 64])[0]
+
+    train(
+        processed_dir=_Path(config["data"]["processed"]),
+        patch_size=(patch_n, patch_n, patch_n),
+        epochs=epochs or cnn_cfg.get("epochs", 50),
+        lr=cnn_cfg.get("lr", 1e-3),
+        batch_size=cnn_cfg.get("batch_size", 4),
+        dropout=cnn_cfg.get("dropout", 0.5),
+        test_ratio=config["classifier"].get("test_split", 0.15),
+        val_ratio=config["classifier"].get("val_split", 0.15),
+        save_path=_Path(cnn_cfg.get("model_save_path", "models/weights/cnn3d_classifier.pkl")),
+        eval_out_dir=_Path(config["classifier"].get("output_dir", "outputs/predictions")),
+    )
 
 
 def step_predict(config: dict, subject_id: str):
@@ -179,9 +210,20 @@ def main():
                         choices=["preprocess", "infer", "extract", "train", "predict"])
     parser.add_argument("--subject", default=None, help="단일 피험자 ID")
     parser.add_argument("--config", default="configs/config.yaml")
+    parser.add_argument(
+        "--classifier", default=None,
+        choices=["rf", "mlp", "cnn"],
+        help="학습할 분류기 타입 (--step train 에서만 사용). 기본: config 설정 따름"
+    )
+    parser.add_argument("--epochs", type=int, default=None, help="에포크 수 (--classifier cnn 전용)")
+    parser.add_argument("--patch",  type=int, default=None, help="패치 크기 px (--classifier cnn 전용)")
     args = parser.parse_args()
 
     config = load_config(args.config)
+
+    # --classifier CLI 인수가 있으면 config 오버라이드
+    if args.classifier:
+        config["classifier"]["type"] = args.classifier
 
     if args.step == "preprocess":
         step_preprocess(config)
@@ -190,7 +232,10 @@ def main():
     elif args.step == "extract":
         step_extract(config)
     elif args.step == "train":
-        step_train(config)
+        if config["classifier"].get("type") == "cnn":
+            step_train_cnn(config, epochs=args.epochs, patch=args.patch)
+        else:
+            step_train(config)
     elif args.step == "predict":
         if not args.subject:
             raise ValueError("--subject 필요")

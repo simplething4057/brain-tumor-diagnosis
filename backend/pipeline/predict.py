@@ -25,6 +25,13 @@ class _CrossPlatformUnpickler(pickle.Unpickler):
         if name == "TumorTypeClassifier":
             from src.classifier.meta_classifier import TumorTypeClassifier
             return TumorTypeClassifier
+        # Kaggle __main__ 에서 저장된 CNN3D 클래스 → ml_pipeline 모듈로 리디렉션
+        if name == "TumorCNN3D":
+            from src.classifier.cnn3d_classifier import TumorCNN3D
+            return TumorCNN3D
+        if name == "_TorchCNN3DWrapper":
+            from src.classifier.cnn3d_classifier import _TorchCNN3DWrapper
+            return _TorchCNN3DWrapper
         return super().find_class(module, name)
 
 import numpy as np
@@ -211,6 +218,78 @@ def run_prediction_hybrid(
     except Exception as e:
         logger.warning(f"[{subject_id}] BraTS Docker 실패 — seg 단독 모드로 fallback: {e}")
         return run_prediction(subject_id, seg_nii_path)
+
+
+def run_prediction_cnn(
+    subject_id: str,
+    mri_paths: dict,
+    seg_path: Path | None = None,
+) -> dict:
+    """
+    T1c 패치 End-to-End 3D CNN 추론.
+
+    세그멘테이션 없이 T1c MRI 볼륨에서 직접 종양 타입을 분류한다.
+    seg_path를 넘기면 패치 중심 계산에만 사용하고 분류는 CNN이 수행한다.
+
+    Args:
+        subject_id: UUID
+        mri_paths:  {"t1c": Path, ...}  — t1c 가 반드시 포함되어야 함
+        seg_path:   옵션. 패치 중심 위치 계산용 (분류에는 미사용)
+
+    Returns:
+        {subject_id, prediction, confidence, gli_prob, men_prob, met_prob,
+         features, mode}
+    """
+    t1c = mri_paths.get("t1c") or mri_paths.get("t1n")
+    if t1c is None:
+        raise ValueError("3D CNN 모드: t1c (또는 t1n) 파일이 필요합니다.")
+
+    from src.classifier.cnn3d_classifier import extract_t1c_patch, INV_LABEL  # noqa: E402
+
+    model_path = settings.cnn_model_path
+    if not model_path.exists():
+        raise FileNotFoundError(
+            f"3D CNN 가중치 없음: {model_path}\n"
+            "ml_pipeline/main.py --classifier cnn 으로 학습 후 배포하세요."
+        )
+
+    with open(model_path, "rb") as f:
+        cnn_model = _CrossPlatformUnpickler(f).load()
+
+    logger.info(f"[{subject_id}] 3D CNN 추론 — T1c={Path(t1c).name}")
+    patch = extract_t1c_patch(t1c, seg_path=seg_path)   # [1, H, W, D]
+    patches = patch[np.newaxis]                           # [1, 1, H, W, D]
+
+    proba = cnn_model.predict_proba(patches)[0]          # [3]
+    pred_idx = int(np.argmax(proba))
+    prediction = INV_LABEL[pred_idx]
+    confidence = float(proba[pred_idx])
+
+    # CNN 모드에서는 세그멘테이션 없으므로 패치 볼륨 통계로 대체
+    flat = patch[0]  # [H, W, D]
+    tumor_vox = int((flat > 0.5).sum())
+    features = {
+        f"{prediction.lower()}_total_voxels":     tumor_vox,
+        f"{prediction.lower()}_total_volume_mm3": float(tumor_vox),
+        f"{prediction.lower()}_et_ratio":         0.0,
+        f"{prediction.lower()}_edema_ratio":      0.0,
+        f"{prediction.lower()}_core_ratio":       0.0,
+        f"{prediction.lower()}_lesion_count":     1,
+        f"{prediction.lower()}_has_tumor":        int(tumor_vox > 0),
+    }
+
+    result = {
+        "subject_id": subject_id,
+        "prediction": prediction,
+        "confidence": confidence,
+        "gli_prob": float(proba[0]),
+        "men_prob": float(proba[1]),
+        "met_prob": float(proba[2]),
+        "features": features,
+        "mode": "cnn3d",
+    }
+    logger.info(f"[{subject_id}] CNN3D → {prediction} (conf={confidence:.3f})")
+    return result
 
 
 def run_prediction_no_seg(subject_id: str, mri_paths: dict) -> dict:

@@ -3,6 +3,7 @@ Meta-Classifier: feature vector → {GLI, MEN, MET} 분류
 백엔드 지원:
   - type: "random_forest"  — scikit-learn RandomForest (기본값, 빠른 프로토타입)
   - type: "mlp"            — PyTorch 3층 MLP (비선형 특징 조합, 더 높은 표현력)
+  - type: "cnn"            — T1c 패치 End-to-End 3D CNN (세그멘테이션 불필요)
 """
 from pathlib import Path
 import pickle
@@ -122,6 +123,7 @@ class TumorTypeClassifier:
     config["classifier"]["type"]:
         "random_forest"  — scikit-learn RF (기본값)
         "mlp"            — PyTorch MLP (더 높은 표현력)
+        "cnn"            — T1c 패치 End-to-End 3D CNN (세그멘테이션 불필요)
     """
 
     def __init__(self, config: dict):
@@ -129,7 +131,16 @@ class TumorTypeClassifier:
         self.model_type = clf_cfg.get("type", "random_forest")
         self.save_path = Path(clf_cfg["model_save_path"])
 
-        if self.model_type == "mlp":
+        if self.model_type == "cnn":
+            from src.classifier.cnn3d_classifier import _TorchCNN3D  # noqa: E402
+            cnn_cfg = clf_cfg.get("cnn", {})
+            self.model = _TorchCNN3D(
+                epochs=cnn_cfg.get("epochs", 50),
+                lr=cnn_cfg.get("lr", 1e-3),
+                dropout=cnn_cfg.get("dropout", 0.5),
+                batch_size=cnn_cfg.get("batch_size", 4),
+            )
+        elif self.model_type == "mlp":
             mlp_cfg = clf_cfg.get("mlp", {})
             self.model = _TorchMLP(
                 epochs=mlp_cfg.get("epochs", 300),
@@ -149,34 +160,47 @@ class TumorTypeClassifier:
         self.feature_names: list[str] = []
         self.is_fitted = False
 
-    def fit(self, X: pd.DataFrame, y: list[str]) -> None:
+    def fit(self, X, y: list[str]) -> None:
         """
         Args:
-            X: feature DataFrame (행=피험자, 열=특징)
+            X: feature DataFrame  — RF / MLP 모드
+               또는 np.ndarray [N,1,H,W,D] — CNN 모드
             y: 레이블 리스트 ["GLI", "MEN", "MET", ...]
         """
-        self.feature_names = list(X.columns)
         y_enc = np.array([LABEL_MAP[label] for label in y])
-
         logger.info(f"분류기 학습 시작 ({self.model_type}): {len(y_enc)}개 샘플")
-        if self.model_type == "mlp":
+
+        if self.model_type == "cnn":
+            # X는 [N, 1, H, W, D] numpy array
+            self.feature_names = []
+            self.model.fit(X, y_enc)
+        elif self.model_type == "mlp":
+            self.feature_names = list(X.columns)
             self.model.n_features = X.shape[1]
             self.model.fit(X.values, y_enc)
         else:
+            self.feature_names = list(X.columns)
             self.model.fit(X.values, y_enc)
+
         self.is_fitted = True
         logger.info("학습 완료")
 
-    def predict(self, X: pd.DataFrame) -> list[str]:
+    def predict(self, X) -> list[str]:
         if not self.is_fitted:
             raise RuntimeError("모델이 학습되지 않았습니다. fit() 먼저 실행.")
-        y_pred = self.model.predict(X[self.feature_names].values)
+        if self.model_type == "cnn":
+            y_pred = self.model.predict(X)
+        else:
+            y_pred = self.model.predict(X[self.feature_names].values)
         return [INV_LABEL_MAP[int(y)] for y in y_pred]
 
-    def predict_proba(self, X: pd.DataFrame) -> pd.DataFrame:
+    def predict_proba(self, X) -> pd.DataFrame:
         if not self.is_fitted:
             raise RuntimeError("모델이 학습되지 않았습니다.")
-        proba = self.model.predict_proba(X[self.feature_names].values)
+        if self.model_type == "cnn":
+            proba = self.model.predict_proba(X)
+        else:
+            proba = self.model.predict_proba(X[self.feature_names].values)
         return pd.DataFrame(proba, columns=CLASSES)
 
     def evaluate(self, X: pd.DataFrame, y_true: list[str]) -> dict:
