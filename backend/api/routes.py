@@ -37,7 +37,17 @@ MAX_UPLOAD_BYTES = 500 * 1024 * 1024  # 500 MB
 _jobs: dict[str, dict] = {}
 
 # ML 추론을 한 번에 하나씩만 실행 — CPU 집약적 작업의 동시 실행 방지
-_inference_sem = asyncio.Semaphore(1)
+# Semaphore는 첫 요청 시 event loop 안에서 생성 (Python 3.10+ DeprecationWarning 방지)
+_inference_sem: asyncio.Semaphore | None = None
+
+def _get_inference_sem() -> asyncio.Semaphore:
+    global _inference_sem
+    if _inference_sem is None:
+        _inference_sem = asyncio.Semaphore(1)
+    return _inference_sem
+
+# 백그라운드 Task 참조 보관 — GC로 인한 조기 취소 방지
+_bg_tasks: set[asyncio.Task] = set()
 
 
 def _get_nii_ext(filename: str) -> str:
@@ -72,15 +82,86 @@ async def _save_upload(upload: "UploadFile", out_dir: Path, name: str) -> tuple[
         return out, ext
 
 
+async def _generate_seg_async(subject_id: str, mri_paths: dict):
+    """CNN 분류 완료 후 백그라운드에서 SegResNet으로 세그 생성 (뷰어 오버레이용)"""
+    import shutil as _shutil
+    from loguru import logger
+    try:
+        from pipeline.segresnet_infer import run_segresnet_inference
+        # 없는 채널은 있는 채널로 대체
+        t1c = mri_paths.get("t1c") or mri_paths.get("t1n")
+        t1n = mri_paths.get("t1n") or mri_paths.get("t1c")
+        t2f = mri_paths.get("t2f") or mri_paths.get("t2w")
+        t2w = mri_paths.get("t2w") or mri_paths.get("t2f")
+        if not (t1c and t2f):
+            logger.warning(f"[{subject_id}] SegResNet: T1(c/n)과 T2(f/w) 최소 하나씩 필요 — 세그 생성 불가")
+            return
+        resolved = {"t1c": t1c, "t1n": t1n, "t2f": t2f, "t2w": t2w}
+        out_dir = settings.upload_path / subject_id / "segresnet"
+        seg_path = await asyncio.to_thread(
+            run_segresnet_inference,
+            mri_paths=resolved,
+            subject_id=subject_id,
+            output_dir=out_dir,
+        )
+        upload_seg = settings.upload_path / subject_id / "seg.nii.gz"
+        _shutil.copy2(seg_path, upload_seg)
+        logger.info(f"[{subject_id}] SegResNet 세그 생성 완료 → 뷰어 오버레이 준비")
+
+        # ── seg에서 조직 비율 계산 → DB features 업데이트 ───────────────────
+        try:
+            import nibabel as _nib
+            import numpy as _np
+            seg_nii = _nib.load(str(upload_seg))
+            seg_arr = _np.asarray(seg_nii.dataobj, dtype=_np.int16)
+            total = int((seg_arr > 0).sum())
+            if total > 0:
+                et_ratio  = float((seg_arr == 3).sum() / total)
+                ed_ratio  = float((seg_arr == 2).sum() / total)
+                ncr_ratio = float((seg_arr == 1).sum() / total)
+            else:
+                et_ratio = ed_ratio = ncr_ratio = 0.0
+            vox_vol_mm3 = abs(float(_np.linalg.det(seg_nii.affine[:3, :3])))
+            total_mm3 = total * vox_vol_mm3
+
+            record = await crud.get_prediction_by_subject_id(subject_id)
+            if record:
+                pk = record.prediction.lower()
+                new_features = dict(record.features or {})
+                new_features.update({
+                    f"{pk}_et_ratio":         et_ratio,
+                    f"{pk}_edema_ratio":       ed_ratio,
+                    f"{pk}_core_ratio":        ncr_ratio,
+                    f"{pk}_total_voxels":      total,
+                    f"{pk}_total_volume_mm3":  total_mm3,
+                })
+                await crud.update_record_fields(record.id, features=new_features)
+                logger.info(
+                    f"[{subject_id}] features 업데이트 — "
+                    f"ET={et_ratio:.1%} ED={ed_ratio:.1%} NCR={ncr_ratio:.1%}"
+                )
+        except Exception as fe:
+            logger.warning(f"[{subject_id}] features 업데이트 실패: {fe}")
+    except Exception as e:
+        logger.warning(f"[{subject_id}] SegResNet 백그라운드 세그 생성 실패: {e}")
+
+
 async def _run_job(job_id: str, subject_id: str, seg_path, mri_paths: dict):
     """백그라운드 예측 태스크 — 완료 즉시 DB 저장 (서버 재시작 대비)"""
-    async with _inference_sem:  # 동시 ML 추론 1개로 제한
+    async with _get_inference_sem():  # 동시 ML 추론 1개로 제한
         try:
             if settings.classifier_type == "cnn":
-                # End-to-End 3D CNN: T1c 패치 직접 분류 (세그멘테이션 불필요)
+                # End-to-End 3D CNN: T1c 패치 직접 분류
                 result = await asyncio.to_thread(
                     run_prediction_cnn, subject_id, mri_paths, seg_path
                 )
+                # seg 없이 MRI만 업로드된 경우 SegResNet으로 세그 자동 생성
+                if seg_path is None and mri_paths and not result.get("generated_seg"):
+                    _task = asyncio.create_task(
+                        _generate_seg_async(subject_id, mri_paths)
+                    )
+                    _bg_tasks.add(_task)
+                    _task.add_done_callback(_bg_tasks.discard)
             elif seg_path is not None and mri_paths:
                 # hybrid: seg + MRI 모두 제공 → GLI는 업로드 seg, MEN/MET는 BraTS Docker
                 result = await asyncio.to_thread(run_prediction_hybrid, subject_id, seg_path, mri_paths)
@@ -90,8 +171,7 @@ async def _run_job(job_id: str, subject_id: str, seg_path, mri_paths: dict):
                 result = await asyncio.to_thread(run_prediction_no_seg, subject_id, mri_paths)
 
             # predictions 테이블 저장
-            record = await asyncio.to_thread(
-                crud._create_prediction_sync,
+            record = await crud.create_prediction(
                 {
                     "subject_id": subject_id,
                     "prediction": result["prediction"],
@@ -100,7 +180,7 @@ async def _run_job(job_id: str, subject_id: str, seg_path, mri_paths: dict):
                     "men_prob": result["men_prob"],
                     "met_prob": result["met_prob"],
                     "features": result["features"],
-                },
+                }
             )
             _jobs[job_id]["status"] = "done"
             _jobs[job_id]["result"] = result
@@ -163,7 +243,7 @@ async def predict(
         file_exts[mod_name] = ext
 
     # ── 백그라운드 예측 시작 ─────────────────────────────────────────────────
-    job_id = subject_id
+    job_id = str(uuid.uuid4())  # subject_id와 별개 UUID (재분류·비교 확장성)
     if seg_path and mri_paths:
         mode_str = "hybrid"
     elif seg_path:
@@ -179,7 +259,9 @@ async def predict(
         "mode": mode_str,
     }
     await crud.create_job(job_id, subject_id, mode_str, file_exts)
-    asyncio.create_task(_run_job(job_id, subject_id, seg_path, mri_paths))
+    _job_task = asyncio.create_task(_run_job(job_id, subject_id, seg_path, mri_paths))
+    _bg_tasks.add(_job_task)
+    _job_task.add_done_callback(_bg_tasks.discard)
 
     return {
         "job_id": job_id,
@@ -223,24 +305,6 @@ async def predict_status(job_id: str, db: AsyncSession = Depends(get_db)):
                     "mode": db_job.mode or "unknown",
                     "file_exts": db_job.file_exts or {},
                 }
-        # jobs 테이블에도 없으면 predictions에서 최종 fallback
-        record = await crud.get_prediction_by_subject_id(job_id)
-        if record:
-            return {
-                "status": "done",
-                "record_id": record.id,
-                "subject_id": record.subject_id,
-                "prediction": record.prediction,
-                "confidence": record.confidence,
-                "probabilities": {
-                    "GLI": record.gli_prob,
-                    "MEN": record.men_prob,
-                    "MET": record.met_prob,
-                },
-                "features": record.features or {},
-                "mode": "unknown",
-                "file_exts": {},
-            }
         return {"status": "running", "subject_id": job_id}
 
     if job["status"] == "running":
@@ -284,8 +348,17 @@ async def predict_status(job_id: str, db: AsyncSession = Depends(get_db)):
 
 # ─── 파일 서빙 (NiiVue용) ────────────────────────────────────────────────────
 
+def _validate_subject_id(subject_id: str) -> None:
+    """Path traversal 방지 — UUID 형식만 허용"""
+    try:
+        uuid.UUID(subject_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="잘못된 subject_id 형식")
+
+
 @router.get("/files/{subject_id}/{modality}")
 async def get_file(subject_id: str, modality: str):
+    _validate_subject_id(subject_id)
     if modality not in ALLOWED_MODALITIES:
         raise HTTPException(status_code=400, detail=f"허용 모달리티: {ALLOWED_MODALITIES}")
 
@@ -296,11 +369,13 @@ async def get_file(subject_id: str, modality: str):
     filename = f"{subject_id}-{modality}.nii.gz" if nii_path.name.endswith(".nii.gz") else f"{subject_id}-{modality}.nii"
     media_type = "application/gzip" if nii_path.name.endswith(".nii.gz") else "application/octet-stream"
 
+    allowed_origins = settings.cors_origins
+    cors_header = allowed_origins if allowed_origins != "*" else "*"
     return FileResponse(
         path=str(nii_path),
         media_type=media_type,
         filename=filename,
-        headers={"Access-Control-Allow-Origin": "*"},
+        headers={"Access-Control-Allow-Origin": cors_header},
     )
 
 
@@ -333,6 +408,7 @@ async def create_report(record_id: int, db: AsyncSession = Depends(get_db)):
 @router.get("/subjects/{subject_id}/modalities")
 async def get_subject_modalities(subject_id: str):
     """subject_id 디렉토리에서 실제 존재하는 모달리티·확장자 반환 (히스토리 복원용)"""
+    _validate_subject_id(subject_id)
     base_dir = settings.upload_path / subject_id
     if not base_dir.exists():
         return {"modalities": [], "file_exts": {}}

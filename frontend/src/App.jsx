@@ -1,9 +1,9 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import FileUploader from "./components/FileUploader";
 import NiiVueViewer from "./components/NiiVueViewer";
 import ResultPanel from "./components/ResultPanel";
 import HistoryPanel from "./components/HistoryPanel";
-import { predict, pollPredictStatus, fetchSubjectModalities } from "./utils/api";
+import { predict, pollPredictStatus, fetchSubjectModalities, fetchHistoryItem } from "./utils/api";
 
 function Logo() {
   return (
@@ -38,7 +38,40 @@ export default function App() {
   const [fileExts, setFileExts] = useState({});
   const [activeTab, setActiveTab] = useState("upload");
   const [error, setError] = useState(null);
+  const [isSegGenerating, setIsSegGenerating] = useState(false);
   const viewerRef = useRef(null);
+
+  // CNN no-seg 모드: SegResNet 백그라운드 완료 후 "seg" 모달리티 자동 감지 폴링
+  useEffect(() => {
+    if (!subjectId || availableModalities.includes("seg")) return;
+    const timer = setInterval(async () => {
+      try {
+        const { modalities, file_exts } = await fetchSubjectModalities(subjectId);
+        if (modalities.includes("seg")) {
+          setAvailableModalities(modalities);
+          if (file_exts) setFileExts(prev => ({ ...prev, ...file_exts }));
+          // SegResNet 완료 → DB features 갱신
+          setIsSegGenerating(false);
+          if (recordId) {
+            try {
+              const rec = await fetchHistoryItem(recordId);
+              if (rec?.features) {
+                setResult(prev => prev ? { ...prev, features: rec.features } : prev);
+              }
+            } catch {}
+          }
+          clearInterval(timer);
+        }
+      } catch {}
+    }, 5000);
+    // 10분 후 자동 중단 + 사용자 알림
+    const timeout = setTimeout(() => {
+      clearInterval(timer);
+      setIsSegGenerating(false);
+      setError("세그 자동 생성이 완료되지 않았습니다. 세그 파일을 직접 업로드하거나 다시 시도해 주세요.");
+    }, 10 * 60 * 1000);
+    return () => { clearInterval(timer); clearTimeout(timeout); };
+  }, [subjectId, availableModalities, recordId]);
 
   const handlePredict = useCallback(async (files) => {
     setIsLoading(true);
@@ -92,6 +125,9 @@ export default function App() {
           prev.includes("seg") ? prev : [...prev, "seg"]
         );
         setFileExts(prev => ({ ...prev, seg: ".nii.gz" }));
+      } else if (!mods.includes("seg") && mods.length > 0) {
+        // CNN 모드: seg 없이 MRI만 업로드 → SegResNet 백그라운드 세그 생성 중
+        setIsSegGenerating(true);
       }
     } catch (e) {
       const msg = e.response?.data?.detail || e.message || "예측 요청 실패";
@@ -111,6 +147,8 @@ export default function App() {
         MEN: rec.men_prob,
         MET: rec.met_prob,
       },
+      features: rec.features || {},
+      mode: rec.mode,
     });
     setRecordId(rec.id);
     setSubjectId(rec.subject_id);
@@ -193,6 +231,7 @@ export default function App() {
               availableModalities={availableModalities}
               fileExts={fileExts}
               prediction={result?.prediction ?? null}
+              isSegGenerating={isSegGenerating}
             />
           ) : (
             <div className="flex flex-col items-center justify-center h-full text-center">

@@ -197,13 +197,14 @@ MDT_SYNTHESIS_TEMPLATE = (
     "## 근거 기반 치료 가이드라인 (RAG)\n{rag_context}\n\n"
     "## 1차 소견\n{all_round1_opinions}\n\n"
     "## 2차 토론 (상호 검토)\n{all_round2_opinions}\n\n"
-    "## 작성 항목\n"
+    "## 작성 항목 (각 항목 반드시 완전히 작성, 항목당 2-3문장 이내 간결하게)\n"
     "**[최종 진단 및 종합 소견]**\n"
-    "(종양 유형, 예상 등급, 핵심 영상 특징 2-3문장. 방사선 소견 보고서 내용 반영)\n\n"
+    "(종양 유형, 예상 등급, 핵심 영상 특징 — 2문장 이내)\n\n"
     "**[권고 치료 계획]**\n"
-    "(1순위 치료법, 순서, 각 단계의 목적 — 3-4문장. 가이드라인 근거 및 토론 이견 반영)\n\n"
+    "(1순위 치료법과 목적, 후속 단계 — 2-3문장 이내. 세부 프로토콜 목록 금지)\n\n"
     "**[다학제팀 종합 의견]**\n"
-    "(치료 목표, 예상 경과, 추적 관찰 주기, 추가 협의 필요 사항 — 2-3문장)\n\n"
+    "(치료 목표, 추적 관찰 주기, 추가 협의 사항 — 2문장 이내)\n\n"
+    "⚠️ 각 항목 헤더([...])를 반드시 포함하고, 3개 항목 모두 작성 후 종료하십시오.\n"
     "한국어로만 작성하십시오."
 )
 
@@ -560,7 +561,7 @@ async def run_mdt(
         "이견이 있었다면 그 내용도 반영하십시오. 한국어로만 작성하십시오."
     )
     try:
-        synthesis = await _call_llm(synthesis_system, synthesis_prompt, max_tokens=900)
+        synthesis = await _call_llm(synthesis_system, synthesis_prompt, max_tokens=2000)
     except Exception as e:
         logger.error(f"MDT 통합 보고서 생성 실패: {e}")
         synthesis = f"[통합 보고서 생성 실패: {e}]"

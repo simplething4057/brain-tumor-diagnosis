@@ -22,7 +22,7 @@ const SEG_LABELS = {
 
 
 const NiiVueViewer = forwardRef(function NiiVueViewer(
-  { subjectId, availableModalities, fileExts = {}, prediction = null },
+  { subjectId, availableModalities, fileExts = {}, prediction = null, isSegGenerating = false },
   ref
 ) {
   const canvasRef = useRef(null);
@@ -31,6 +31,11 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
     availableModalities.includes("t1c") ? "t1c" : availableModalities[0]
   );
   const [showSeg, setShowSeg] = useState(true);
+  // stale closure 방지용 ref — 최신 값을 effect 내에서 안전하게 참조
+  const activeModalityRef = useRef(activeModality);
+  const fileExtsRef = useRef(fileExts);
+  useEffect(() => { activeModalityRef.current = activeModality; }, [activeModality]);
+  useEffect(() => { fileExtsRef.current = fileExts; }, [fileExts]);
 
   // subjectId가 바뀌면 activeModality를 새 모달리티 목록에 맞게 리셋
   useEffect(() => {
@@ -45,7 +50,8 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
   useEffect(() => {
     const nowHasSeg = availableModalities.includes("seg");
     if (!prevHasSegRef.current && nowHasSeg && nvRef.current && subjectId) {
-      loadVolumes(nvRef.current, subjectId, activeModality, true, fileExts);
+      // ref를 통해 최신 activeModality, fileExts 참조 (stale closure 방지)
+      loadVolumes(nvRef.current, subjectId, activeModalityRef.current, true, fileExtsRef.current);
     }
     prevHasSegRef.current = nowHasSeg;
   }, [availableModalities]);
@@ -94,6 +100,23 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
     canvas.getContext = _origGetContext;
 
     nv.attachToCanvas(canvasRef.current);
+
+    // BraTS LUT를 NiiVue 초기화 시 한 번만 등록
+    const lut = { R: [], G: [], B: [], A: [] };
+    for (let i = 0; i < 256; i++) {
+      const t = i / 255;
+      let r = 0, g = 0, b = 0, a = 0;
+      if (t >= 0.07 && t < 0.28) {
+        r = 153; g = 34; b = 0; a = 255;
+      } else if (t >= 0.28 && t < 0.57) {
+        r = 204; g = 102; b = 0; a = 255;
+      } else if (t >= 0.57) {
+        r = 255; g = 238; b = 0; a = 255;
+      }
+      lut.R.push(r); lut.G.push(g); lut.B.push(b); lut.A.push(a);
+    }
+    nv.addColormap("brats_seg", lut);
+
     nvRef.current = nv;
 
     loadVolumes(nv, subjectId, activeModality, showSeg, fileExts);
@@ -132,24 +155,6 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
           visible: true,
         });
       }
-
-      // BraTS 레이블 discrete 컬러맵 등록
-      // label 0=배경(투명), 1=NCR #992200, 2=ED #cc6600, 3=ET #ffee00
-      // cal_min=0.5, cal_max=4.0 → label 1→14%, 2→43%, 3→71% of LUT
-      const lut = { R: [], G: [], B: [], A: [] };
-      for (let i = 0; i < 256; i++) {
-        const t = i / 255;
-        let r = 0, g = 0, b = 0, a = 0;
-        if (t >= 0.07 && t < 0.28) {
-          r = 153; g = 34; b = 0; a = 255;   // NCR #992200
-        } else if (t >= 0.28 && t < 0.57) {
-          r = 204; g = 102; b = 0; a = 255;  // ED #cc6600
-        } else if (t >= 0.57) {
-          r = 255; g = 238; b = 0; a = 255;  // ET #ffee00
-        }
-        lut.R.push(r); lut.G.push(g); lut.B.push(b); lut.A.push(a);
-      }
-      nv.addColormap("brats_seg", lut);
 
       await nv.loadVolumes(volumes);
 
@@ -236,6 +241,13 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
         >
           {showSeg ? "SEG ON" : "SEG OFF"}
         </button>
+
+        {isSegGenerating && !availableModalities.includes("seg") && (
+          <span className="flex items-center gap-1 px-2 py-0.5 rounded bg-gray-700 text-[10px] text-orange-300">
+            <span className="inline-block w-1.5 h-1.5 rounded-full bg-orange-400 animate-pulse" />
+            세그 생성 중...
+          </span>
+        )}
 
         {showSeg && availableModalities.includes("seg") && (
           <div className="flex items-center gap-1.5">

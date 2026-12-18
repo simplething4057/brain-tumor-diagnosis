@@ -50,7 +50,7 @@ def _update_report_sync(record_id: int, report: str) -> PredictionRecord | None:
 
 # ── async 인터페이스 (FastAPI 라우터에서 await 가능) ─────────────────────────
 
-async def create_prediction(db, data: dict) -> PredictionRecord:
+async def create_prediction(data: dict) -> PredictionRecord:
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, _create_prediction_sync, data)
 

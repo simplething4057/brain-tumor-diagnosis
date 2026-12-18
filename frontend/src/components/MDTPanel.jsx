@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { openMDTStream, chatWithMDT, getPatientReport } from "../utils/api";
 import { printFullMDTReport, printSpecialtyReport } from "../utils/pdfExport";
 
@@ -462,6 +462,21 @@ export default function MDTPanel({ recordId, subjectId }) {
 
   const esSrc = useRef(null);
   const isDone = Boolean(mdtReport);
+
+  // 케이스 전환 시 상태 초기화
+  useEffect(() => {
+    setOpinions(null);
+    setSynthesis(null);
+    setMdtReport("");
+    setLoading(false);
+    setError(null);
+    setOpen(false);
+    setDiffDx(null);
+    setStreamPhase(null);
+    setAppearedRoles(new Set());
+    setStreamOpinions({});
+    if (esSrc.current) { esSrc.current.close(); esSrc.current = null; }
+  }, [recordId]);
 
   const extractSynthesis = (full) => {
     const idx = full.indexOf("## ✅ 최종 종합 치료 계획");
