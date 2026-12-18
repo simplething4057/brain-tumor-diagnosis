@@ -38,10 +38,10 @@
 │                                                                  │
 │  POST /api/predict                                               │
 │    └─ pipeline/predict.py                                       │
-│         ├─ [seg]    nibabel → 세그 마스크 → 21개 특징 추출       │
-│         ├─ [hybrid] GLI=업로드 seg / MEN·MET=BraTS Docker       │
-│         ├─ [no_seg] SegResNet → (실패 시) BraTS Docker          │
-│         └─ Random Forest → GLI/MEN/MET 분류                      │
+│         ├─ [cnn]    T1c MRI → 3D CNN → GLI/MEN/MET (기본)       │
+│         ├─ [seg]    nibabel → 세그 마스크 → 21개 특징 → RF       │
+│         ├─ [hybrid] GLI=업로드 seg / MEN·MET=BraTS Docker → RF  │
+│         └─ [no_seg] SegResNet → (실패 시) BraTS Docker → RF     │
 │                                                                  │
 │  POST /api/report/{id}                                           │
 │    └─ rag/report_generator.py                                   │
@@ -67,29 +67,35 @@
 ```
 업로드 파일 조합 감지
     │
+    ├─ T1c MRI만 → [cnn 모드] ★ 기본 (CLASSIFIER_TYPE=cnn)
+    │    ├─ extract_t1c_patch() → 64×64×64 패치
+    │    │    (seg 있으면 centroid 기준 / 없으면 최대신호 위치)
+    │    └─ 3D CNN (cnn3d_classifier.pkl) → GLI / MEN / MET
+    │         └─ CNN 완료 후 SegResNet 백그라운드 세그 생성 → features 업데이트
+    │
     ├─ seg만 → [seg 모드]
     │    └─ nibabel → 동일 마스크를 GLI·MEN·MET에 복사 → 레이블 재해석
     │
-    ├─ seg + MRI → [hybrid 모드] ★ 최고 정확도
+    ├─ seg + MRI → [hybrid 모드] ★ RF 최고 정확도
     │    ├─ GLI: 업로드 seg 직접 사용 (BraTS 표준 레이블 가정)
     │    └─ MEN·MET: BraTS 2023 Docker 타입별 세그멘테이션
     │
-    └─ MRI만 → [no_seg 모드]
+    └─ MRI만 → [no_seg 모드] (CLASSIFIER_TYPE=rf/mlp 또는 CNN fallback)
          ├─ SegResNet (MONAI) → 세그멘테이션 시도
          └─ 실패 시 BraTS Docker fallback (GLI·MEN·MET 각각)
                 │
                 ▼
         feature_extractor.py
           타입별 7개 × 3종 = 21차원 특징 벡터
-          (total_voxels, total_volume_mm3, et_ratio, edema_ratio,
-           core_ratio, lesion_count, has_tumor)
                 │
                 ▼
-        Random Forest Classifier (meta_classifier.pkl)
+        Random Forest / MLP Classifier
                 │
                 ▼
         예측 결과 + 확률 (GLI / MEN / MET)
 ```
+
+> `CLASSIFIER_TYPE` 환경변수: `cnn` (Docker 기본) | `rf` | `mlp`
 
 ---
 
@@ -172,9 +178,10 @@ MDT 보고서를 의학 용어 없이 환자가 이해할 수 있는 평이한 �
 
 | 기술 | 역할 | 설명 |
 |------|------|------|
+| **PyTorch 3D CNN** | 3종 분류기 (기본) | T1c 패치(64×64×64) End-to-End 분류. `cnn3d_classifier.pkl`. 사전 세그멘테이션 없이 raw MRI에서 직접 GLI/MEN/MET 분류 |
 | **MONAI SegResNet** | 뇌 병변 세그멘테이션 | UCSF 데이터셋으로 학습된 3D 세그멘테이션 모델. BraTS 형식 마스크(NCR/ED/ET) 출력. 가중치 없을 시 BraTS Docker로 자동 fallback |
 | **BraTS 2023 Docker** | 타입별 전용 세그멘테이션 | `AdultGliomaPreTreatmentSegmenter` · `MeningiomaSegmenter` · `MetastasesSegmenter`. hybrid 모드에서 MEN·MET 전용 추론에 사용 |
-| **Random Forest** | 3종 분류기 | 21개 정량적 특징(부피·ET 비율·부종·병변 수 등)으로 GLI/MEN/MET 분류. `feature_importances_`로 근거 확인 가능 |
+| **Random Forest** | 분류기 (fallback/실험) | 21개 정량적 특징(부피·ET 비율·부종·병변 수 등)으로 GLI/MEN/MET 분류. `feature_importances_`로 근거 확인 가능. `CLASSIFIER_TYPE=rf`로 활성화 |
 | **nibabel** | NIfTI 처리 | `.nii` / `.nii.gz` 형식 MRI·세그멘테이션 파일 로드, voxel→mm³ 변환 |
 
 ### 백엔드
@@ -536,6 +543,7 @@ LLM_BACKEND=ollama           # ollama | groq | claude
 GROQ_API_KEY=                # Groq 사용 시
 CLAUDE_API_KEY=              # Claude Haiku 사용 시
 CORS_ORIGINS=http://localhost:3000
+CLASSIFIER_TYPE=cnn          # cnn (기본) | rf | mlp
 ```
 
 ### 2. 전체 서비스 실행 (프로덕션)
@@ -680,12 +688,14 @@ brain-tumor-diagnosis/
 ├── ml_pipeline/
 │   ├── src/
 │   │   ├── classifier/
+│   │   │   ├── cnn3d_classifier.py   # T1c 패치 End-to-End 3D CNN (기본 분류기)
 │   │   │   ├── feature_extractor.py  # 21개 특징 추출 (타입별 레이블 맵)
 │   │   │   └── meta_classifier.py    # Random Forest 래퍼
 │   │   └── inference/
 │   │       └── brats_infer.py        # BraTS Docker 3종 추론
 │   └── models/weights/
-│       ├── meta_classifier.pkl        # 학습된 RF 분류기
+│       ├── cnn3d_classifier.pkl       # 학습된 3D CNN 분류기 (기본)
+│       ├── meta_classifier.pkl        # 학습된 RF 분류기 (fallback)
 │       └── best_ucsf_segresnet.pth   # MONAI SegResNet 가중치
 ├── docker-compose.yml
 └── backend/.env.example

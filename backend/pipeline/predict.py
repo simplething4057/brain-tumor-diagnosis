@@ -1,8 +1,8 @@
 """
 예측 파이프라인:
-1. 업로드된 .nii 파일을 임시 디렉터리에 저장
-2. [seg 모드]  seg 파일을 GLI/MEN/MET 폴더에 복사 → feature_extractor → RF
-3. [no-seg 모드] MRI만 업로드 시 → Docker segmenter 연동 예정 (현재 테스트용 mock 반환)
+  CLASSIFIER_TYPE=cnn (기본): T1c 패치 → 3D CNN → GLI/MEN/MET
+  CLASSIFIER_TYPE=rf/mlp:    seg → feature_extractor (21특징) → RF/MLP
+  no-seg 모드: SegResNet → (실패 시) BraTS Docker → RF
 """
 import sys
 import shutil
