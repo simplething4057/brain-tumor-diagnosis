@@ -109,10 +109,11 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
 
       if (!isSegOnly) {
         const modExt = exts[modality] || ".nii";
+        const hasSeg = availableModalities.includes("seg") && withSeg;
         volumes.push({
           url: getFileUrl(sid, modality),
           name: `${modality}${modExt}`,
-          colormap: "gray",
+          colormap: hasSeg ? "gray" : "plasma",
           opacity: 1.0,
           visible: true,
         });
