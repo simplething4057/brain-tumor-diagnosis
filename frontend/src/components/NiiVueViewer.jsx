@@ -20,14 +20,6 @@ const SEG_LABELS = {
   ],
 };
 
-const COLORMAPS = [
-  { value: "plasma",  label: "Plasma"  },
-  { value: "hot",     label: "Hot"     },
-  { value: "inferno", label: "Inferno" },
-  { value: "viridis", label: "Viridis" },
-  { value: "cool",    label: "Cool"    },
-  { value: "gray",    label: "Gray"    },
-];
 
 const NiiVueViewer = forwardRef(function NiiVueViewer(
   { subjectId, availableModalities, fileExts = {}, prediction = null },
@@ -39,7 +31,6 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
     availableModalities.includes("t1c") ? "t1c" : availableModalities[0]
   );
   const [showSeg, setShowSeg] = useState(true);
-  const [colormap, setColormap] = useState("plasma");
 
   // subjectId가 바뀌면 activeModality를 새 모달리티 목록에 맞게 리셋
   useEffect(() => {
@@ -110,7 +101,7 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
     return () => {};
   }, [subjectId]);
 
-  const loadVolumes = async (nv, sid, modality, withSeg, exts = {}, cm = colormap) => {
+  const loadVolumes = async (nv, sid, modality, withSeg, exts = {}) => {
     setIsLoading(true);
     setError(null);
     try {
@@ -124,8 +115,7 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
         volumes.push({
           url: getFileUrl(sid, modality),
           name: `${modality}${modExt}`,
-          // SEG ON → T1c 흑백, SEG OFF / no-seg → 선택한 컬러맵
-          colormap: hasSeg ? "gray" : cm,
+          colormap: "gray",
           opacity: 1.0,
           visible: true,
         });
@@ -208,14 +198,6 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
     }
   };
 
-  const handleColormapChange = async (e) => {
-    const cm = e.target.value;
-    setColormap(cm);
-    if (nvRef.current && subjectId) {
-      await loadVolumes(nvRef.current, subjectId, activeModality, showSeg, fileExts, cm);
-    }
-  };
-
   const handleSliceType = (type) => {
     setSliceType(type);
     if (nvRef.current) nvRef.current.setSliceType(type);
@@ -269,21 +251,6 @@ const NiiVueViewer = forwardRef(function NiiVueViewer(
               title={`SEG 불투명도: ${segOpacity}%`}
             />
             <span className="text-[10px] text-gray-500 w-7">{segOpacity}%</span>
-          </div>
-        )}
-
-        {!(showSeg && availableModalities.includes("seg")) && (
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] text-gray-500">색상</span>
-            <select
-              value={colormap}
-              onChange={handleColormapChange}
-              className="text-[11px] bg-gray-700 text-gray-300 border border-gray-600 rounded px-1.5 py-0.5 cursor-pointer hover:bg-gray-600"
-            >
-              {COLORMAPS.map(({ value, label }) => (
-                <option key={value} value={value}>{label}</option>
-              ))}
-            </select>
           </div>
         )}
 
