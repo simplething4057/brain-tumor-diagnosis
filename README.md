@@ -210,7 +210,8 @@ MDT 보고서를 의학 용어 없이 환자가 이해할 수 있는 평이한 �
 
 | 기술 | 역할 | 설명 |
 |------|------|------|
-| **Docker Compose** | 컨테이너화 | 백엔드 + PostgreSQL + Celery Worker + Redis 단일 명령 실행. BraTS Docker 소켓 마운트 포함 |
+| **Docker Compose** | 컨테이너화 | 프론트(Nginx) + 백엔드 + PostgreSQL + Celery Worker + Redis 5개 서비스 단일 명령 실행. BraTS Docker 소켓 마운트 포함 |
+| **Nginx** | 프론트엔드 서빙 | 멀티스테이지 빌드(`vite build` → Nginx). `/api/` 역방향 프록시 + SSE 버퍼링 비활성화 + SPA 라우팅(`try_files`) |
 | **Celery + Redis** | 비동기 태스크 큐 | Celery Worker(concurrency=1)로 무거운 ML 태스크 큐잉. Redis를 브로커·결과 저장소로 사용 |
 | **pytest** | 테스트 | 단위 168개 + 통합 31개 = **199 passed, 2 skipped** (신규: MDT 스트리밍 17개 + MDT 통합 14개) |
 
@@ -272,6 +273,30 @@ DB 컬럼 5개(`mdt_report`, `radiogenomics`, `patient_id`, `scan_date`, `scan_l
 - `validate_model.py`: 라벨된 NIfTI 디렉토리 → Accuracy·Macro F1·ROC-AUC·혼동 행렬 측정. GLI/MEN/MET 서브폴더 방식과 `manifest.csv` 방식 모두 지원.
 - `kaggle_data.py`: Kaggle API로 BraTS 2024 경쟁 데이터 자동 다운로드. `--guide` 옵션으로 수동 준비 가이드 출력.
 - 신규 단위 테스트 28개 추가: MDT v2 구조 12개 + 검증 모듈 16개
+
+### Phase 11 — 코드 품질 개선 및 안정화
+
+**NiiVueViewer 버그 수정:**
+- LUT 중복 등록 제거: 초기화 시 한 번만 `addColormap("brats_seg", lut)` 등록. 이전에는 볼륨 로드마다 중복 등록돼 메모리 증가
+- stale closure 방지: `prevHasSegRef` useEffect에서 `activeModality`, `fileExts`가 클로저에 갇히는 문제를 `activeModalityRef`·`fileExtsRef`로 해결. 세그 감지 직후 항상 최신 모달리티·확장자로 볼륨 로드
+
+**이력 선택 버그 수정:**
+- `handleHistorySelect`에서 `features`, `mode` 필드 누락 수정 → 이력 케이스 선택 시 종양 정량 지표·예측 모드가 올바르게 복원됨
+- 폴링 10분 타임아웃 알림 추가: 세그 자동 생성이 10분 내 완료되지 않으면 사용자에게 오류 메시지 표시
+
+**job_id / subject_id 분리:**
+- 예측 엔드포인트에서 `job_id`와 `subject_id`를 별도 UUID로 분리. 동일 subject에 여러 Job을 연결할 수 있도록 확장성 확보
+- `predict_status`에서 `job_id≠subject_id`가 된 이후 의미 없어진 fallback 조회 제거
+
+**MDT synthesis 완전 출력 보장:**
+- `max_tokens`: 900 → 2000. 한국어는 영어 대비 토큰 효율이 낮아 `[다학제팀 종합 의견]` 항목이 잘리는 문제가 있었음
+- 프롬프트 개선: 항목당 2-3문장 이내 명시, 세부 프로토콜 목록 금지, 3개 항목 모두 완성 후 종료 지시
+- MDT 패널 케이스 전환 초기화: `recordId` 변경 시 `useEffect`로 모든 상태(`opinions`, `mdtReport`, `synthesis` 등) 초기화 → 이전 케이스 보고서가 새 케이스에 잔류하는 버그 수정
+
+**프론트엔드 도커라이제이션:**
+- `frontend/Dockerfile`: Node 20 멀티스테이지 빌드 → Nginx alpine 서빙
+- `frontend/nginx.conf`: `/api/` 역방향 프록시(`proxy_buffering off`로 SSE 지원), SPA 라우팅
+- `docker-compose.yml`: `frontend` 서비스 추가 (port 3006→80)
 
 ### Phase 10 — UX 기능 & 테스트 완성
 
@@ -468,6 +493,28 @@ shutil.copy2(seg_nii_path, dst)
 
 ---
 
+### T11. 케이스 전환 시 MDT 패널에 이전 케이스 보고서 잔류
+
+**문제** #37 케이스 MDT 보고서를 본 뒤 #36 케이스로 전환했는데, MDT 패널이 여전히 "122.7 ml 크기의 단일 뇌 병변"(#37 데이터)을 표시함.
+
+**탐색** MDTPanel이 `opinions`가 null이 아니면 SSE를 열지 않고 토글만 하는 로직 존재. `recordId`가 바뀌어도 `opinions` state가 초기화되지 않아 이전 케이스의 보고서가 그대로 유지됨.
+
+**해결** `useEffect`로 `recordId` 변경 시 모든 state와 SSE 연결 초기화.
+
+```javascript
+useEffect(() => {
+  setOpinions(null);
+  setSynthesis(null);
+  setMdtReport("");
+  setLoading(false);
+  setError(null);
+  setOpen(false);
+  if (esSrc.current) { esSrc.current.close(); esSrc.current = null; }
+}, [recordId]);
+```
+
+---
+
 ## 설치 및 실행
 
 ### 사전 요구사항
@@ -491,15 +538,26 @@ CLAUDE_API_KEY=              # Claude Haiku 사용 시
 CORS_ORIGINS=http://localhost:3000
 ```
 
-### 2. 백엔드 + DB 실행
+### 2. 전체 서비스 실행 (프로덕션)
 
 ```powershell
 docker compose up --build
 ```
 
-### 3. 프론트엔드 실행
+5개 서비스가 한 번에 실행됩니다: 프론트엔드(Nginx) + 백엔드(FastAPI) + PostgreSQL + Celery + Redis
+
+- 프론트엔드: `http://localhost:3006`
+- 백엔드 API: `http://localhost:8000`
+
+### 3. 프론트엔드 개발 모드 (선택)
+
+백엔드만 도커로 실행하고 프론트엔드는 Vite 개발 서버를 사용할 경우:
 
 ```powershell
+# 백엔드만 실행
+docker compose up backend db redis celery --build
+
+# 별도 터미널에서 프론트엔드 개발 서버 실행
 cd frontend
 npm install
 npm run dev
@@ -605,17 +663,20 @@ brain-tumor-diagnosis/
 │   │   │   └── test_mdt_streaming.py  # SSE 이벤트 순서·구조 검증
 │   │   └── integration/           # 31개 통합 테스트 (MDT Stream·Chat·PatientMode 포함)
 │   └── main.py                    # FastAPI 앱·CORS·lifespan (auto-migration 포함)
-├── frontend/src/
-│   ├── components/
-│   │   ├── NiiVueViewer.jsx       # 3D MRI 뷰어 (brats_seg LUT + 불투명도 슬라이더)
-│   │   ├── ResultPanel.jsx        # 결과·보고서 패널
-│   │   ├── FileUpload.jsx         # NIfTI 다중 파일 업로드
-│   │   ├── RadiogenomicsPanel.jsx # 라디오제노믹스 추정 결과
-│   │   ├── TrialsPanel.jsx        # 임상시험 매칭 목록
-│   │   ├── MDTPanel.jsx           # SSE 스트리밍·What-if 채팅·환자 설명 모드
-│   │   └── TimelinePanel.jsx      # RANO 종단 추적 타임라인
-│   ├── utils/api.js               # openMDTStream·chatWithMDT·getPatientReport
-│   └── App.jsx
+├── frontend/
+│   ├── src/
+│   │   ├── components/
+│   │   │   ├── NiiVueViewer.jsx       # 3D MRI 뷰어 (brats_seg LUT + 불투명도 슬라이더)
+│   │   │   ├── ResultPanel.jsx        # 결과·보고서 패널
+│   │   │   ├── FileUpload.jsx         # NIfTI 다중 파일 업로드
+│   │   │   ├── RadiogenomicsPanel.jsx # 라디오제노믹스 추정 결과
+│   │   │   ├── TrialsPanel.jsx        # 임상시험 매칭 목록
+│   │   │   ├── MDTPanel.jsx           # SSE 스트리밍·What-if 채팅·환자 설명 모드
+│   │   │   └── TimelinePanel.jsx      # RANO 종단 추적 타임라인
+│   │   ├── utils/api.js               # openMDTStream·chatWithMDT·getPatientReport
+│   │   └── App.jsx
+│   ├── Dockerfile                 # Node 멀티스테이지 빌드 → Nginx 서빙
+│   └── nginx.conf                 # /api/ 역방향 프록시 + SSE 버퍼링 비활성화
 ├── ml_pipeline/
 │   ├── src/
 │   │   ├── classifier/
